@@ -1,0 +1,66 @@
+name: CI and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Syntax check ESM & frontend scripts
+        run: |
+          node --check plugin/sidecars/analytics_pane/analytics-core.mjs
+          node --check plugin/sidecars/analytics_pane/pricing.mjs
+          node --check plugin/sidecars/analytics_pane/updater.mjs
+          node --check plugin/sidecars/analytics_pane/main.mjs
+          node --check plugin/sidecars/analytics_pane/app.js
+          node --check plugin/sidecars/analytics_pane/analytics-core.test.mjs
+
+      - name: Run unit tests
+        run: node --test plugin/sidecars/analytics_pane/analytics-core.test.mjs
+
+  release:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Package release archive
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          PKG="token-analytics-${TAG}.zip"
+          zip -r "${PKG}" \
+            plugin/ \
+            install-windows.bat \
+            install.sh \
+            README.md \
+            README.zh-CN.md \
+            CHANGELOG.md \
+            LICENSE
+          echo "PKG_NAME=${PKG}" >> "${GITHUB_ENV}"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "${TAG}" "${PKG_NAME}" \
+            --title "Token Analytics ${TAG}" \
+            --generate-notes

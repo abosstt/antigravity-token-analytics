@@ -1,0 +1,7 @@
+{
+  "name": "analytics_pane",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "Cross-session per-step token, cache, model, thinking level, and tok/s analytics sidecar"
+}

@@ -1,0 +1,14 @@
+{
+  "name": "token-analytics",
+  "displayName": "Token Analytics",
+  "version": "0.3.0",
+  "license": "MIT",
+  "repository": "abosstt/antigravity-token-analytics",
+  "description": "Query per-step token usage, USD/CNY cost estimates, cache savings, TTFT, tok/s speed, and project/session breakdowns across Antigravity Desktop and Antigravity CLI with Beatframe glass UI and global deduplication.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "查看今天的模型 Token 消耗、预估美金费用和平均 tok/s",
+    "按项目和会话对比不同思考等级（High / XHigh）的缓存命中率与节省金额",
+    "导出最近 7 天的每步用量与费用明细 CSV"
+  ]
+}

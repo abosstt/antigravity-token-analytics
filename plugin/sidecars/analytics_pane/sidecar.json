@@ -1,0 +1,21 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "Token Analytics",
+  "description": "按时间、模型与思考等级查询全量历史每步 Token 消耗、缓存、耗时、TTFT 与 tok/s 速率，支持汇总统计与 CSV 导出。",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "Token Analytics",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Token Analytics"
+      }
+    ]
+  }
+}
