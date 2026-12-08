@@ -538,8 +538,189 @@
       $('steps-speed-th').innerHTML = `${isStream ? '流式' : '步均'} tok/s <span class="sort-ind">${esc(ind)}</span>`;
     }
 
+    const hasActiveFilters = Boolean(
+      state.preset !== '7d' ||
+      state.scope !== 'all' ||
+      state.source !== 'all' ||
+      state.model ||
+      state.thinkingLevel ||
+      state.workspace ||
+      state.conversationId ||
+      state.q
+    );
+    $('btn-reset')?.classList.toggle('has-active-filters', hasActiveFilters);
+
+    syncAllCustomSelects();
     syncSlidingPills();
     requestAnimationFrame(syncSlidingPills);
+  }
+
+  const customSelectMap = new Map();
+  let openDdRec = null;
+  let ddAutoCloseTimer = null;
+
+  function dotToneForOption(selectId, val) {
+    if (!val) return 'cyan';
+    if (selectId === 'model-select') return 'violet';
+    if (selectId === 'level-select') return 'warn';
+    if (selectId === 'workspace-select' || selectId === 'detail-project-select') return 'cache';
+    if (selectId === 'detail-session-select') return 'primary';
+    if (selectId === 'narrow-sort-select') return val === 'time:desc' ? 'cyan' : 'violet';
+    if (selectId === 'pagesize-select') return val === '20' ? 'cyan' : 'primary';
+    return 'cyan';
+  }
+
+  function cancelDdAutoClose() {
+    if (ddAutoCloseTimer) {
+      clearTimeout(ddAutoCloseTimer);
+      ddAutoCloseTimer = null;
+    }
+  }
+
+  function closeActiveDropdown() {
+    cancelDdAutoClose();
+    const rec = openDdRec;
+    if (!rec) return;
+    openDdRec = null;
+    rec.wrapper.classList.remove('is-open');
+    rec.menu.classList.remove('is-open');
+    rec.trigger.setAttribute('aria-expanded', 'false');
+  }
+
+  function scheduleDdAutoClose(delayMs = 180) {
+    if (!openDdRec || ddAutoCloseTimer) return;
+    ddAutoCloseTimer = setTimeout(() => {
+      ddAutoCloseTimer = null;
+      closeActiveDropdown();
+    }, delayMs);
+  }
+
+  function syncCustomSelect(el) {
+    const rec = customSelectMap.get(el);
+    if (rec) rec.sync();
+  }
+
+  function syncAllCustomSelects() {
+    customSelectMap.forEach((rec) => rec.sync());
+  }
+
+  function enhanceCustomSelect(selectEl, defaultVal = '') {
+    if (!selectEl || customSelectMap.has(selectEl)) return;
+    selectEl.classList.add('ta-native-select-hidden');
+    selectEl.tabIndex = -1;
+
+    const wrapper = document.createElement('div');
+    wrapper.className = 'ta-dd';
+
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'ta-dd-trigger';
+    trigger.setAttribute('aria-haspopup', 'listbox');
+    trigger.setAttribute('aria-expanded', 'false');
+    if (selectEl.getAttribute('aria-label')) {
+      trigger.setAttribute('aria-label', selectEl.getAttribute('aria-label'));
+    }
+    trigger.innerHTML =
+      '<span class="ta-dd-val"></span>' +
+      '<svg class="ta-dd-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+      '<path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+    wrapper.appendChild(trigger);
+    selectEl.insertAdjacentElement('afterend', wrapper);
+
+    const menu = document.createElement('div');
+    menu.className = 'ta-dd-menu';
+    menu.setAttribute('role', 'listbox');
+    const inner = document.createElement('div');
+    inner.className = 'ta-dd-menu-inner';
+    menu.appendChild(inner);
+    document.body.appendChild(menu);
+
+    const valSpan = trigger.querySelector('.ta-dd-val');
+
+    function moveTrack(item) {
+      const track = inner.querySelector('.ta-dd-track');
+      if (!track || !item) return;
+      track.style.height = `${item.offsetHeight}px`;
+      track.style.transform = `translateY(${item.offsetTop}px)`;
+      track.style.opacity = '1';
+    }
+
+    function sync() {
+      const opts = Array.from(selectEl.options || []);
+      const curVal = selectEl.value;
+      const selectedOpt = opts.find((o) => o.value === curVal) || opts[0];
+      const text = selectedOpt ? selectedOpt.textContent : '';
+      if (valSpan) valSpan.textContent = text;
+      trigger.title = text;
+      wrapper.classList.toggle('is-filtered', curVal !== defaultVal);
+
+      inner.innerHTML = '<div class="ta-dd-track" aria-hidden="true"></div>';
+      opts.forEach((opt, idx) => {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'ta-dd-item' + (opt.value === curVal ? ' is-selected' : '');
+        item.setAttribute('role', 'option');
+        item.setAttribute('aria-selected', String(opt.value === curVal));
+        item.dataset.val = opt.value;
+        item.title = opt.textContent;
+        item.style.setProperty('--dd-d', `${Math.min(idx, 10) * 24}ms`);
+        const tone = dotToneForOption(selectEl.id, opt.value);
+        item.innerHTML =
+          `<span class="ta-dd-dot ${tone}"></span>` +
+          `<span class="ta-dd-item-txt">${esc(opt.textContent)}</span>`;
+
+        item.addEventListener('mouseenter', () => moveTrack(item));
+        item.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const chosenVal = opt.value;
+          closeActiveDropdown();
+          if (selectEl.value !== chosenVal) {
+            selectEl.value = chosenVal;
+            sync();
+            selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        });
+        inner.appendChild(item);
+      });
+    }
+
+    const rec = { wrapper, trigger, menu, sync };
+    customSelectMap.set(selectEl, rec);
+    sync();
+
+    trigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = openDdRec !== rec;
+      closeActiveDropdown();
+      if (!willOpen) return;
+
+      sync();
+      menu.style.visibility = 'hidden';
+      menu.classList.add('is-open');
+      const trigRect = trigger.getBoundingClientRect();
+      const menuW = Math.max(menu.offsetWidth, trigRect.width, 164);
+      const menuH = Math.min(menu.scrollHeight || 160, 260);
+      const fitsBelow = trigRect.bottom + 6 + menuH <= window.innerHeight - 8;
+      const top = fitsBelow
+        ? trigRect.bottom + 6
+        : Math.max(8, trigRect.top - 6 - menuH);
+      const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, trigRect.left));
+      menu.classList.toggle('is-above', !fitsBelow);
+      menu.style.minWidth = `${Math.round(menuW)}px`;
+      menu.style.top = `${Math.round(top)}px`;
+      menu.style.left = `${Math.round(left)}px`;
+      menu.style.visibility = '';
+
+      openDdRec = rec;
+      wrapper.classList.add('is-open');
+      trigger.setAttribute('aria-expanded', 'true');
+      const selectedItem = inner.querySelector('.ta-dd-item.is-selected') || inner.querySelector('.ta-dd-item');
+      if (selectedItem && typeof selectedItem.scrollIntoView === 'function') {
+        selectedItem.scrollIntoView({ block: 'nearest' });
+      }
+      requestAnimationFrame(() => moveTrack(selectedItem));
+    });
   }
 
   function populateSelect(el, items, currentValue, defaultLabel) {
@@ -550,6 +731,7 @@
     }
     el.innerHTML = opts.join('');
     el.value = currentValue || '';
+    syncCustomSelect(el);
   }
 
   function populateSessionSelect(conversations) {
@@ -565,6 +747,7 @@
     }
     el.innerHTML = opts.join('');
     el.value = state.conversationId || '';
+    syncCustomSelect(el);
   }
 
   function renderKpis(sum, indexStats) {
@@ -1270,6 +1453,13 @@
   });
 
   $('btn-reset')?.addEventListener('click', () => {
+    const resetBtn = $('btn-reset');
+    if (resetBtn) {
+      resetBtn.classList.remove('is-spinning');
+      void resetBtn.offsetWidth;
+      resetBtn.classList.add('is-spinning');
+      setTimeout(() => resetBtn.classList.remove('is-spinning'), 460);
+    }
     state.preset = '7d';
     const r = computePresetRange('7d');
     state.fromMs = r.fromMs;
@@ -1944,6 +2134,9 @@
   });
 
   document.addEventListener('click', (e) => {
+    if (openDdRec && !openDdRec.wrapper.contains(e.target) && !openDdRec.menu.contains(e.target)) {
+      closeActiveDropdown();
+    }
     if (state.timePopoverOpen) {
       const pop = $('time-popover');
       const trig = $('btn-time-trigger');
@@ -1964,6 +2157,7 @@
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      if (openDdRec) closeActiveDropdown();
       if (state.timePopoverOpen) {
         state.timePopoverOpen = false;
         syncControlsFromState();
@@ -1976,6 +2170,40 @@
       }
     }
   });
+
+  document.addEventListener('pointermove', (e) => {
+    if (!openDdRec) return;
+    const tRect = openDdRec.trigger.getBoundingClientRect();
+    const mRect = openDdRec.menu.getBoundingClientRect();
+    const pad = 16;
+    const inTrigger =
+      e.clientX >= tRect.left - pad &&
+      e.clientX <= tRect.right + pad &&
+      e.clientY >= tRect.top - pad &&
+      e.clientY <= tRect.bottom + pad;
+    const inMenu =
+      e.clientX >= mRect.left - pad &&
+      e.clientX <= mRect.right + pad &&
+      e.clientY >= mRect.top - pad &&
+      e.clientY <= mRect.bottom + pad;
+    if (inTrigger || inMenu) cancelDdAutoClose();
+    else scheduleDdAutoClose(180);
+  });
+
+  window.addEventListener('resize', () => {
+    if (openDdRec) closeActiveDropdown();
+  });
+  window.addEventListener('scroll', () => {
+    if (openDdRec) closeActiveDropdown();
+  }, { passive: true });
+
+  enhanceCustomSelect($('model-select'), '');
+  enhanceCustomSelect($('level-select'), '');
+  enhanceCustomSelect($('workspace-select'), '');
+  enhanceCustomSelect($('detail-project-select'), '');
+  enhanceCustomSelect($('detail-session-select'), '');
+  enhanceCustomSelect($('narrow-sort-select'), 'time:desc');
+  enhanceCustomSelect($('pagesize-select'), '20');
 
   runQuery();
   setTimeout(() => {

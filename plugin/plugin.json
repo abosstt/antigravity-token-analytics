@@ -1,7 +1,7 @@
 {
   "name": "token-analytics",
   "displayName": "Token Analytics",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "license": "MIT",
   "repository": "abosstt/antigravity-token-analytics",
   "description": "Query per-step token usage, USD/CNY cost estimates, cache savings, TTFT, tok/s speed, and project/session breakdowns across Antigravity Desktop and Antigravity CLI with Beatframe glass UI and global deduplication.",

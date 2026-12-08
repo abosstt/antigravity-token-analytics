@@ -2,6 +2,13 @@
 
 All notable changes to **Token Analytics** are documented in this file.
 
+## v0.3.1 (2026-12-08)
+
+- **Sticky Frosted Topbar & Filter Chrome**: Pinned the header, time presets, and filter controls on scroll (`position: sticky`) across both narrow side-pane and wide browser views.
+- **Dropdown Style 3 (Neon Gradient Ring + Sliding Track)**: Replaced native `<select>` dropdowns (`Model`, `Thinking Level`, `Workspace`, detail project/session/sort/page-size) with frosted glass popovers, glowing gradient rings, and spring-animated hover tracks.
+- **Prominent Reset Button**: Highlighted `#btn-reset` with a warm amber-coral capsule, auto-glow when any filter is non-default, and click spin animation.
+- **1-Line Remote Installers**: Added `install.ps1` (`irm ... | iex`) and upgraded `install.sh` (`curl ... | bash`) so users can install without manually cloning the repository.
+
 ## v0.3.0 (2026-12-08)
 
 - **Built-in Online Auto/Manual Updater (`updater.mjs`)**:

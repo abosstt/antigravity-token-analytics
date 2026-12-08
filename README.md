@@ -4,6 +4,12 @@
 
 A zero-dependency Antigravity sidecar plugin (`Extensions -> Token Analytics`) for inspecting per-step token usage, USD/CNY API cost estimates, cache savings, TTFT, tok/s streaming speed, and project/session breakdowns across **Antigravity Desktop** and **Antigravity CLI (`agy`)**.
 
+## Showcase
+
+| Wide Dashboard & KPI Overview | Side-Pane Filter & Neon Dropdowns |
+| :---: | :---: |
+| ![Token Analytics Wide Dashboard](docs/images/analytics-overview.png) | ![Token Analytics Side Pane](docs/images/analytics-narrow.png) |
+
 ## Key Features
 
 - **Read-Only Local SQLite Analytics (Desktop + CLI)**:
@@ -30,18 +36,28 @@ A zero-dependency Antigravity sidecar plugin (`Extensions -> Token Analytics`) f
 
 ## Installation
 
-### Option 1: One-Click Installer (Recommended)
+### Option 1: One-Line Remote Installer (Recommended)
+
+- **Windows (PowerShell)**:
+  ```powershell
+  irm https://raw.githubusercontent.com/abosstt/antigravity-token-analytics/main/install.ps1 | iex
+  ```
+- **macOS / Linux**:
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/abosstt/antigravity-token-analytics/main/install.sh | bash
+  ```
+
+Both commands automatically fetch the latest release and install `plugin/` into `~/.gemini/config/plugins/token-analytics` while preserving any existing `sidecar_data` (`pricing.json`, update preferences, backups).
+
+### Option 2: Local Repository Scripts
 
 - **Windows**:
-  Download or clone this repository and double-click `install-windows.bat` (or run it in PowerShell/CMD).
-  It copies `plugin/` to `%USERPROFILE%\.gemini\config\plugins\token-analytics` while preserving any existing settings in `%USERPROFILE%\.gemini\antigravity\sidecar_data\token-analytics`.
-
+  Download or clone this repository and double-click `install-windows.bat` (or run `./install.ps1`).
 - **macOS / Linux**:
   ```bash
   chmod +x install.sh
   ./install.sh
   ```
-  It copies `plugin/` to `~/.gemini/config/plugins/token-analytics`.
 
 ### Option 2: Manual Install
 

@@ -6,10 +6,11 @@
   <meta http-equiv="Content-Security-Policy" content="frame-src 'none'; child-src 'none'">
   <title>Token Analytics - 用量、费用与速率分析</title>
   <script src="/preload.js"></script>
-  <link rel="stylesheet" href="/styles.css?v=0.3.0">
+  <link rel="stylesheet" href="/styles.css?v=0.3.1">
 </head>
 <body>
   <div class="shell">
+    <div class="sticky-chrome" id="sticky-chrome">
     <!-- Topbar -->
     <header class="topbar">
       <div class="title-wrap">
@@ -41,7 +42,7 @@
         </button>
         <button type="button" id="btn-update" class="btn update-btn" title="版本信息与在线更新设置">
           <span id="update-dot" class="update-dot hidden" aria-hidden="true"></span>
-          <span id="update-btn-label">v0.3.0</span>
+          <span id="update-btn-label">v0.3.1</span>
         </button>
         <button type="button" id="btn-theme-toggle" class="btn hidden" title="切换浅色 / 深色主题">◐ 主题</button>
       </div>
@@ -90,7 +91,7 @@
           <select id="workspace-select" aria-label="按项目工作区筛选">
             <option value="">全部项目</option>
           </select>
-          <button type="button" id="btn-reset" class="btn sm">重置</button>
+          <button type="button" id="btn-reset" class="btn sm reset-btn" title="重置所有筛选条件到默认近 7 天"><svg class="btn-ico ico-reset" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg><span>重置</span></button>
         </div>
       </div>
 
@@ -156,6 +157,7 @@
         </div>
       </div>
     </section>
+    </div>
 
     <!-- Scheme A Hero Dual KPIs -->
     <section class="hero-grid" aria-label="核心费用与总量指标">
@@ -313,7 +315,7 @@
               <input type="search" id="search-input" placeholder="搜索项目 / 会话标题 / ID / 模型…" autocomplete="off" aria-label="关键词搜索">
             </div>
             <div class="details-controls" id="flat-controls">
-              <label class="narrow-sort-wrap">
+              <div class="narrow-sort-wrap">
                 <span>排序</span>
                 <select id="narrow-sort-select" aria-label="明细排序">
                   <option value="time:desc">时间 (新→旧)</option>
@@ -326,7 +328,7 @@
                   <option value="duration:desc">耗时 (长→短)</option>
                   <option value="ttft:desc">TTFT 首字延迟 (长→短)</option>
                 </select>
-              </label>
+              </div>
               <select id="pagesize-select" aria-label="每页条数">
                 <option value="20" selected>20 条/页</option>
                 <option value="50">50 条/页</option>
@@ -494,6 +496,6 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/app.js?v=0.3.0"></script>
+  <script src="/app.js?v=0.3.1"></script>
 </body>
 </html>

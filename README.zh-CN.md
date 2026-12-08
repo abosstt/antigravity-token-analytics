@@ -4,6 +4,12 @@
 
 零外部依赖的 Antigravity Sidecar 插件（`Extensions -> Token Analytics`），用于精准分析 **Antigravity Desktop** 与 **Antigravity CLI (`agy`)** 全量历史会话的每步 Token 消耗、USD / CNY 费用估算、缓存节省、TTFT 首字延迟、流式速率（`tok/s`）以及按模型 / 项目 / 会话维度的对比统计。
 
+## 界面预览
+
+| 宽屏总览与核心指标 | 侧边栏吸顶筛选与自定义下拉框 |
+| :---: | :---: |
+| ![Token Analytics 宽屏总览](docs/images/analytics-overview.png) | ![Token Analytics 侧边栏](docs/images/analytics-narrow.png) |
+
 ## 核心特性
 
 - **只读扫描 Desktop 与 Antigravity CLI (`agy`) 全量历史**：
@@ -30,18 +36,28 @@
 
 ## 安装方法
 
-### 方式一：一键安装脚本（推荐）
+### 方式一：终端单行命令一键安装（推荐）
+
+无需手动克隆或解压，直接在终端执行一行命令即可安装或更新到最新 Release，且完整保留本地 `pricing.json` 与更新偏好：
+
+- **Windows（PowerShell）**：
+  ```powershell
+  irm https://raw.githubusercontent.com/abosstt/antigravity-token-analytics/main/install.ps1 | iex
+  ```
+- **macOS / Linux**：
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/abosstt/antigravity-token-analytics/main/install.sh | bash
+  ```
+
+### 方式二：本地脚本安装
 
 - **Windows**：
-  下载仓库或 Release 压缩包并解压，双击运行根目录的 `install-windows.bat`。
-  脚本会自动检查 Node.js 版本，并将 `plugin/` 同步到 `%USERPROFILE%\.gemini\config\plugins\token-analytics`（保留你已有的 `pricing.json` 等用户数据）。
-
+  下载仓库或 Release 压缩包并解压，双击运行根目录的 `install-windows.bat`（或运行 `./install.ps1`）。
 - **macOS / Linux**：
   ```bash
   chmod +x install.sh
   ./install.sh
   ```
-  脚本会将 `plugin/` 安装到 `~/.gemini/config/plugins/token-analytics`。
 
 ### 方式二：手动安装
 
