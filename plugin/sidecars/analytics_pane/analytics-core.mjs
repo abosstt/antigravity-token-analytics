@@ -3,7 +3,6 @@
  * for Token Analytics. Kept free of sidecar_sdk imports for standalone testing.
  */
 
-import { basename } from 'node:path';
 import { computeStepCost, normalizePricingConfig } from './pricing.mjs';
 
 const MAX_REASONABLE_DUR_MS = 30 * 60 * 1000;
@@ -257,13 +256,14 @@ function parseWorkspaceUri(rawUri) {
   let fsPath = uri;
   try {
     if (uri.startsWith('file:///')) {
-      fsPath = decodeURIComponent(uri.slice(8)).replace(/\//g, '\\');
+      fsPath = decodeURIComponent(uri.slice(8));
     }
   } catch {
     // Keep raw URI fallback if percent-decoding fails.
   }
   const clean = fsPath.replace(/[\\/]+$/, '');
-  const name = basename(clean) || clean || '无工作区';
+  const parts = clean.split(/[\\/]/).filter(Boolean);
+  const name = parts[parts.length - 1] || clean || '无工作区';
   return { workspaceUri: uri, workspaceName: name };
 }
 
