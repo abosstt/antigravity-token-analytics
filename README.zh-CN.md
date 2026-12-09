@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-零外部依赖的 Antigravity Sidecar 插件（`Extensions -> Token Analytics`），用于精准分析 **Antigravity Desktop** 与 **Antigravity CLI (`agy`)** 全量历史会话的每步 Token 消耗、USD / CNY 费用估算、缓存节省、TTFT 首字延迟、流式速率（`tok/s`）以及按模型 / 项目 / 会话维度的对比统计。
+零外部依赖的 Antigravity Sidecar 插件与 Antigravity IDE / VS Code 侧边栏 `.vsix` 扩展（`Extensions -> Token Analytics`），用于精准分析 **Antigravity Desktop**、**Antigravity IDE** 与 **Antigravity CLI (`agy`)** 全量历史会话的每步 Token 消耗、USD / CNY 费用估算、缓存节省、TTFT 首字延迟、流式速率（`tok/s`）以及按模型 / 项目 / 会话维度的对比统计。
 
 ## 界面预览
 
@@ -24,6 +24,9 @@
 - **磨砂玻璃动效与交互式月历筛选**：
   - 鼠标追踪光斑、发光边框、液态滑块分段切换、彩色缓存命中率徽章（绿 / 青 / 琥珀 / 红）与可折叠多维排行。
   - 可视化月历区间选择器 + 快捷时间预设（今天 / 昨天 / 近 7 天 / 近 30 天 / 全部等）+ 关键词即时检索、带 UTF-8 BOM 的 CSV 导出与系统浏览器宽屏视图。
+- **Antigravity IDE / VS Code 原生侧边栏扩展（`.vsix`，v0.3.2）**：
+  - 通过 `ide-extension/` 提供的零依赖纯 Node `sidecar_sdk` 本机回环垫片（仅监听 `127.0.0.1`），直接复用同一套 `plugin/sidecars/analytics_pane` 界面与逻辑，无需独立维护第二套前端。
+  - 自动跟随 IDE 明暗主题色板，并在动态端口重启时持久化保留界面设置与费率偏好。
 - **内置在线更新、跳过与回滚（v0.3.0）**：
   - 每 24 小时自动静默检查 `abosstt/antigravity-token-analytics` GitHub Releases 并在顶栏展示红点提示。
   - 支持用户自主控制：**「不更新本次」**（仅跳过当前检测版本，下个新版本出现时继续提示）或**「永久不更新（不再提示）」**（停止自动检查与红点提醒，但仍随时可手动检查/更新或重新开启自动检查）。
@@ -31,35 +34,49 @@
 
 ## 环境要求
 
-- **Antigravity**（Desktop 与/或 `agy` CLI）
+- **Antigravity**（Desktop、Antigravity IDE / VS Code 与/或 `agy` CLI）
 - **Node.js >= 22**（仅依赖 Node 内置 `node:sqlite`、`node:zlib`、`node:test` 与原生 `fetch`，无需 `npm install`）
 
 ## 安装方法
 
-### 方式一：终端单行命令一键安装（推荐）
+### 方式一：终端单行命令一键安装（支持桌面端 + IDE，推荐）
 
-无需手动克隆或解压，直接在终端执行一行命令即可安装或更新到最新 Release，且完整保留本地 `pricing.json` 与更新偏好：
+无需手动克隆或解压，直接在终端执行一行命令即可安装或更新到最新 Release，完整保留本地 `pricing.json` 与更新偏好：
 
 - **Windows（PowerShell）**：
   ```powershell
+  # 自动安装桌面端插件，并在检测到 Antigravity IDE 时自动装入 IDE 扩展
   irm https://raw.githubusercontent.com/abosstt/antigravity-token-analytics/main/install.ps1 | iex
+
+  # 仅安装或更新 Antigravity IDE（或 VS Code / Cursor）侧边栏扩展
+  $env:AGY_INSTALL_TARGET='ide'; irm https://raw.githubusercontent.com/abosstt/antigravity-token-analytics/main/install.ps1 | iex
   ```
 - **macOS / Linux**：
   ```bash
+  # 自动安装桌面端插件，并在检测到 Antigravity IDE 时自动装入 IDE 扩展
   curl -fsSL https://raw.githubusercontent.com/abosstt/antigravity-token-analytics/main/install.sh | bash
+
+  # 仅安装或更新 Antigravity IDE 扩展
+  curl -fsSL https://raw.githubusercontent.com/abosstt/antigravity-token-analytics/main/install.sh | AGY_INSTALL_TARGET=ide bash
   ```
 
-### 方式二：本地脚本安装
+> **Windows 特别说明**：安装脚本会实时检索 User/Machine `PATH` 与注册表中的 `Antigravity IDE` 路径；若当前 IDE CLI 异常，还会自动将 `.vsix` 解压并注册到 `~/.antigravity-ide/extensions/`，之后在 IDE 内执行 `Ctrl+Shift+P` -> `Developer: Reload Window` 即可激活。
+
+### 方式二：直接下载 `.vsix` 手动导入 Antigravity IDE
+
+前往 [GitHub Releases 最新版本](https://github.com/abosstt/antigravity-token-analytics/releases/latest) 下载 `token-analytics-ide-<version>.vsix`，在 Antigravity IDE 左侧扩展栏右上角点击 `...` -> **Install from VSIX...** 选中安装即可。
+
+### 方式三：本地仓库脚本安装
 
 - **Windows**：
-  下载仓库或 Release 压缩包并解压，双击运行根目录的 `install-windows.bat`（或运行 `./install.ps1`）。
+  下载仓库或 Release 压缩包并解压，双击根目录 `install-windows.bat`，或运行 `./install.ps1 -Target auto|app|ide|all`。
 - **macOS / Linux**：
   ```bash
   chmod +x install.sh
-  ./install.sh
+  ./install.sh --target auto # 可选 app / ide / all
   ```
 
-### 方式二：手动安装
+### 方式四：手动安装桌面端插件
 
 将 `plugin/` 目录复制到 Antigravity 插件目录并命名为 `token-analytics`：
 - Windows：`%USERPROFILE%\.gemini\config\plugins\token-analytics`

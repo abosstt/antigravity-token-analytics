@@ -1,0 +1,107 @@
+{
+  "name": "antigravity-token-analytics-ide",
+  "displayName": "Antigravity Token Analytics",
+  "description": "Token usage, USD/CNY cost estimates, cache savings, TTFT and tok/s analytics sidebar for Antigravity IDE / VS Code.",
+  "version": "0.3.2",
+  "publisher": "abosstt",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/abosstt/antigravity-token-analytics.git"
+  },
+  "homepage": "https://github.com/abosstt/antigravity-token-analytics#readme",
+  "bugs": {
+    "url": "https://github.com/abosstt/antigravity-token-analytics/issues"
+  },
+  "icon": "media/logo.png",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other",
+    "Visualization"
+  ],
+  "keywords": [
+    "antigravity",
+    "token",
+    "analytics",
+    "telemetry",
+    "ai"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onView:antigravityTokenAnalytics.view",
+    "onCommand:antigravityTokenAnalytics.refresh",
+    "onCommand:antigravityTokenAnalytics.openInBrowser",
+    "onCommand:antigravityTokenAnalytics.restartServer"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "antigravity-token-analytics",
+          "title": "Token Analytics",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "antigravity-token-analytics": [
+        {
+          "type": "webview",
+          "id": "antigravityTokenAnalytics.view",
+          "name": "Token Analytics"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "antigravityTokenAnalytics.refresh",
+        "title": "Refresh Analytics",
+        "category": "Token Analytics",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "antigravityTokenAnalytics.openInBrowser",
+        "title": "Open in Browser",
+        "category": "Token Analytics",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "antigravityTokenAnalytics.restartServer",
+        "title": "Restart Local Server",
+        "category": "Token Analytics",
+        "icon": "$(debug-restart)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "antigravityTokenAnalytics.refresh",
+          "when": "view == antigravityTokenAnalytics.view",
+          "group": "navigation@1"
+        },
+        {
+          "command": "antigravityTokenAnalytics.openInBrowser",
+          "when": "view == antigravityTokenAnalytics.view",
+          "group": "navigation@2"
+        },
+        {
+          "command": "antigravityTokenAnalytics.restartServer",
+          "when": "view == antigravityTokenAnalytics.view",
+          "group": "secondary@1"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Antigravity Token Analytics",
+      "properties": {
+        "antigravityTokenAnalytics.nodePath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional path to a Node.js >= 22 executable used by Token Analytics when Node is not on your IDE PATH."
+        }
+      }
+    }
+  }
+}

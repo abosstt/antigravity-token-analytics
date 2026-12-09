@@ -2,6 +2,15 @@
 
 All notable changes to **Token Analytics** are documented in this file.
 
+## v0.3.2 (2026-12-09)
+
+- **Antigravity IDE / VS Code Sidebar Extension (`.vsix`)**:
+  - Added `ide-extension/` (`antigravity-token-analytics-ide`) with a zero-dependency `sidecar_sdk` loopback HTTP shim (`sidecar-sdk-shim.mjs`) reusing `plugin/sidecars/analytics_pane` directly.
+  - Added live IDE light/dark CSS variable synchronization, persistent IDE UI preferences across restarts (`ide-ui-prefs.json`), external link forwarding, and a pure-Node `.vsix` packager (`ide-extension/build-vsix.mjs`).
+- **One-Click IDE Installation & Fallback**:
+  - Upgraded `install.ps1` (`-Target auto|app|ide|all`, `AGY_INSTALL_TARGET`) and `install.sh` (`--target`) to auto-discover Antigravity IDE from User/Machine `PATH` and Windows uninstall registry entries, deduplicate `.cmd` wrappers, and fall back to direct `~/.antigravity-ide/extensions` registration if CLI invocation fails.
+  - Updated GitHub Actions CI & Release workflow to build and attach `token-analytics-ide-*.vsix` alongside the Desktop `.zip` archive.
+
 ## v0.3.1 (2026-12-08)
 
 - **Sticky Frosted Topbar & Filter Chrome**: Pinned the header, time presets, and filter controls on scroll (`position: sticky`) across both narrow side-pane and wide browser views.
