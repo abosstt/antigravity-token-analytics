@@ -6,9 +6,12 @@ import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import {
   buildStepsCsv,
+  classifyModelFamily,
+  compareAnalytics,
   deduplicateSteps,
   extractConversationFromDb,
   parseModelAndThinking,
+  parseMultiFilter,
   queryAnalytics,
   resolveUnknownModelEnums,
 } from './analytics-core.mjs';
@@ -534,4 +537,179 @@ test('updater applyUpdate preserves pricing.json and rollbackUpdate restores pre
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('classifyModelFamily & parseMultiFilter handle single, comma, JSON array, and bracket edge cases', () => {
+  assert.equal(classifyModelFamily('Gemini 4 Neon', 'MODEL_PLACEHOLDER_M37'), 'Gemini');
+  assert.equal(classifyModelFamily('Claude Opus 5.5', 'claude-opus-5-5'), 'Claude');
+  assert.equal(classifyModelFamily('GPT-OSS 120B', 'gpt-oss-120b'), 'GPT');
+  assert.equal(classifyModelFamily('model#9999', ''), '其他');
+
+  assert.deepEqual([...parseMultiFilter('')], []);
+  assert.deepEqual([...parseMultiFilter('Gemini', { allowComma: true })], ['Gemini']);
+  assert.deepEqual([...parseMultiFilter('Gemini,Claude', { allowComma: true })], ['Gemini', 'Claude']);
+  assert.deepEqual([...parseMultiFilter('["Gemini 4 Neon","Claude Opus 5.5"]')], ['Gemini 4 Neon', 'Claude Opus 5.5']);
+  assert.deepEqual([...parseMultiFilter('[special-workspace]')], ['[special-workspace]']);
+});
+
+test('queryAnalytics & compareAnalytics support multi-select filters and Period A vs B deltas', () => {
+  const day1 = 1_700_000_000_000;
+  const day2 = day1 + 86_400_000;
+  const steps = [
+    {
+      requestId: 'cmp-b-1',
+      stepIndex: 1,
+      conversationId: 'conv-b1',
+      convTitle: 'Day1 Gemini',
+      workspaceName: 'projA',
+      workspaceUri: 'file:///d:/projA',
+      modelDisplay: 'Gemini 4 Neon',
+      modelCode: 'gemini-4-neon',
+      thinkingLevel: 'High',
+      thinkingKind: 'level',
+      source: 'desktop',
+      isSubagent: false,
+      startedAtMs: day1 + 1000,
+      totalInputTokens: 100_000,
+      cacheReadTokens: 80_000,
+      inputTokens: 20_000,
+      outputTokens: 10_000,
+      thinkingTokens: 2_000,
+      totalTokens: 110_000,
+      netTokens: 30_000,
+      cacheHitRatio: 0.8,
+      totalDurationMs: 5_000,
+      ttftMs: 1_000,
+      streamMs: 4_000,
+      stepTokPerSec: 2_000,
+      streamTokPerSec: 2_500,
+    },
+    {
+      requestId: 'cmp-b-2',
+      stepIndex: 2,
+      conversationId: 'conv-b2',
+      convTitle: 'Day1 Claude',
+      workspaceName: 'projB',
+      workspaceUri: 'file:///d:/projB',
+      modelDisplay: 'Claude Opus 5.5',
+      modelCode: 'claude-opus-5-5',
+      thinkingLevel: 'XHigh',
+      thinkingKind: 'level',
+      source: 'desktop',
+      isSubagent: false,
+      startedAtMs: day1 + 2000,
+      totalInputTokens: 50_000,
+      cacheReadTokens: 25_000,
+      inputTokens: 25_000,
+      outputTokens: 5_000,
+      thinkingTokens: 1_000,
+      totalTokens: 55_000,
+      netTokens: 30_000,
+      cacheHitRatio: 0.5,
+      totalDurationMs: 5_000,
+      ttftMs: 1_000,
+      streamMs: 4_000,
+      stepTokPerSec: 1_000,
+      streamTokPerSec: 1_250,
+    },
+    {
+      requestId: 'cmp-a-1',
+      stepIndex: 1,
+      conversationId: 'conv-a1',
+      convTitle: 'Day2 Gemini A',
+      workspaceName: 'projA',
+      workspaceUri: 'file:///d:/projA',
+      modelDisplay: 'Gemini 4 Neon',
+      modelCode: 'gemini-4-neon',
+      thinkingLevel: 'High',
+      thinkingKind: 'level',
+      source: 'desktop',
+      isSubagent: false,
+      startedAtMs: day2 + 1000,
+      totalInputTokens: 200_000,
+      cacheReadTokens: 180_000,
+      inputTokens: 20_000,
+      outputTokens: 20_000,
+      thinkingTokens: 5_000,
+      totalTokens: 220_000,
+      netTokens: 40_000,
+      cacheHitRatio: 0.9,
+      totalDurationMs: 8_000,
+      ttftMs: 800,
+      streamMs: 7_200,
+      stepTokPerSec: 2_500,
+      streamTokPerSec: 2_777.8,
+    },
+    {
+      requestId: 'cmp-a-2',
+      stepIndex: 2,
+      conversationId: 'conv-a2',
+      convTitle: 'Day2 Claude C',
+      workspaceName: 'projC',
+      workspaceUri: 'file:///d:/projC',
+      modelDisplay: 'Claude Sonnet 5.5',
+      modelCode: 'claude-sonnet-5-5',
+      thinkingLevel: 'Medium',
+      thinkingKind: 'level',
+      source: 'desktop',
+      isSubagent: false,
+      startedAtMs: day2 + 2000,
+      totalInputTokens: 40_000,
+      cacheReadTokens: 20_000,
+      inputTokens: 20_000,
+      outputTokens: 4_000,
+      thinkingTokens: null,
+      totalTokens: 44_000,
+      netTokens: 24_000,
+      cacheHitRatio: 0.5,
+      totalDurationMs: 4_000,
+      ttftMs: 500,
+      streamMs: 3_500,
+      stepTokPerSec: 1_000,
+      streamTokPerSec: 1_142.9,
+    },
+  ];
+
+  // Multi-select family=Gemini,Claude & workspace JSON array
+  const multiQ = queryAnalytics(steps, {
+    family: 'Gemini,Claude',
+    workspace: JSON.stringify(['projA', 'projC']),
+  });
+  assert.equal(multiQ.summary.stepCount, 3);
+  assert.equal(multiQ.byFamily.length, 2);
+  assert.ok(multiQ.facets.families.some((f) => f.value === 'Gemini' && f.count === 2));
+  assert.ok(multiQ.facets.families.some((f) => f.value === 'Claude' && f.count === 2));
+
+  // Selecting only Gemini keeps Claude in facets.families & narrows facets.models
+  const gemOnly = queryAnalytics(steps, {
+    family: 'Gemini',
+    model: JSON.stringify(['Gemini 4 Neon', 'Claude Opus 5.5']),
+  });
+  assert.equal(gemOnly.summary.stepCount, 2);
+  assert.ok(gemOnly.facets.models.some((m) => m.value === 'Claude Opus 5.5' && m.count === 0));
+  assert.ok(gemOnly.facets.models.some((m) => m.value === 'Gemini 4 Neon' && m.count === 2));
+
+  // Period A (day2) vs Period B (day1) under multi-select family=Gemini,Claude
+  const cmp = compareAnalytics(steps, {
+    fromMs: day2,
+    toMs: day2 + 10_000,
+    compareFromMs: day1,
+    compareToMs: day1 + 10_000,
+    family: '["Gemini","Claude"]',
+  });
+  assert.equal(cmp.periodA.summary.stepCount, 2);
+  assert.equal(cmp.periodB.summary.stepCount, 2);
+  assert.equal(cmp.periodA.summary.totalTokens, 264_000);
+  assert.equal(cmp.periodB.summary.totalTokens, 165_000);
+  assert.equal(cmp.delta.totalTokens.diff, 99_000);
+  assert.equal(cmp.delta.totalTokens.pct, 0.6);
+  // Cache hit ratio A = 200k/240k = 0.8333, B = 105k/150k = 0.7 -> +13.33 pp
+  assert.equal(cmp.delta.cacheHitRatio.diff, 13.33);
+
+  const projC = cmp.tables.byProject.find((r) => r.label === 'projC');
+  assert.equal(projC.status, 'new');
+  const projB = cmp.tables.byProject.find((r) => r.label === 'projB');
+  assert.equal(projB.status, 'gone');
+  const famGem = cmp.tables.byFamily.find((r) => r.label === 'Gemini');
+  assert.equal(famGem.deltaTokens.pct, 1.0);
 });

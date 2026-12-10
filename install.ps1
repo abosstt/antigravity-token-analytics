@@ -1,4 +1,4 @@
-# Purpose: Install or update Token Analytics for Antigravity App and/or Antigravity IDE (.vsix).
+﻿# Purpose: Install or update Token Analytics for Antigravity App and/or Antigravity IDE (.vsix).
 # Usage:   irm https://raw.githubusercontent.com/abosstt/antigravity-token-analytics/main/install.ps1 | iex
 #          .\install.ps1 -Target auto|app|ide|all
 #          $env:AGY_INSTALL_TARGET='ide'; irm https://raw.githubusercontent.com/abosstt/antigravity-token-analytics/main/install.ps1 | iex
@@ -407,14 +407,28 @@ try {
     }
     New-Item -ItemType Directory -Path $PluginsRoot -Force | Out-Null
     if (Test-Path $TargetDir) {
-      Remove-Item -Path $TargetDir -Recurse -Force
-    }
-    New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
-    foreach ($item in $RuntimeItems) {
-      $srcItem = Join-Path $pluginSrcDir $item
-      if (Test-Path $srcItem) {
-        Copy-Item -Path $srcItem -Destination (Join-Path $TargetDir $item) -Recurse -Force
+      try {
+        Remove-Item -Path $TargetDir -Recurse -Force -ErrorAction Stop
+      } catch {
+        # Antigravity Desktop may hold an open handle on sidecars dir while running; overwrite in-place below.
       }
+    }
+    $copyAppScript = @'
+const fs = require('node:fs');
+const path = require('node:path');
+const srcDir = process.argv[1];
+const targetDir = process.argv[2];
+const items = process.argv.slice(3);
+fs.mkdirSync(targetDir, { recursive: true });
+for (const item of items) {
+  const s = path.join(srcDir, item);
+  if (!fs.existsSync(s)) continue;
+  fs.cpSync(s, path.join(targetDir, item), { recursive: true, force: true });
+}
+'@
+    & node -e $copyAppScript $pluginSrcDir $TargetDir @RuntimeItems
+    if ($LASTEXITCODE -ne 0) {
+      throw "Failed to copy Antigravity App plugin files to $TargetDir."
     }
     Write-Host "[Success] Antigravity App plugin installed to: $TargetDir" -ForegroundColor Green
   }

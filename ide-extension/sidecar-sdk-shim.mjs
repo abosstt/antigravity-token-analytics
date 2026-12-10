@@ -8,7 +8,7 @@ const IDE_MODE = process.env.ANTIGRAVITY_IDE_MODE === '1';
 
 function getShimDataDir() {
   return process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR ||
-    join(homedir(), '.gemini', 'antigravity', 'sidecar_data', 'token-analytics', 'analytics_pane');
+    join(homedir(), '.gemini', 'antigravity', 'sidecar_data', 'token-analytics', 'analytics_pane', 'data');
 }
 
 function getPrefsPath() {

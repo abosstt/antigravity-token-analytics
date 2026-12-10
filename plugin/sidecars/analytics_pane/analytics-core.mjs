@@ -701,18 +701,93 @@ function finalizeAcc(acc) {
   };
 }
 
+/**
+ * Classify a model display name / model code into top-level model family.
+ */
+export function classifyModelFamily(modelDisplay, modelCode = '') {
+  const hay = `${modelDisplay || ''} ${modelCode || ''}`.toLowerCase();
+  if (/gemini|gemma|palm|imagen|veo/.test(hay)) return 'Gemini';
+  if (/claude|anthropic|opus|sonnet|haiku/.test(hay)) return 'Claude';
+  if (/gpt|openai|\bo1\b|\bo3\b|\bo4\b|codex/.test(hay)) return 'GPT';
+  return '其他';
+}
+
+/**
+ * Parse a single or multi-select filter parameter (string, JSON array string, Array, or Set).
+ */
+export function parseMultiFilter(raw, { allowComma = false } = {}) {
+  const out = new Set();
+  const addItem = (item) => {
+    const text = String(item ?? '').trim();
+    if (!text) return;
+    if (allowComma && text.includes(',') && !text.startsWith('[')) {
+      for (const part of text.split(',')) {
+        const clean = part.trim();
+        if (clean) out.add(clean);
+      }
+      return;
+    }
+    out.add(text);
+  };
+
+  if (raw === null || raw === undefined) return out;
+  if (Array.isArray(raw) || raw instanceof Set) {
+    for (const item of raw) addItem(item);
+    return out;
+  }
+  const str = String(raw).trim();
+  if (!str) return out;
+  if (str.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(str);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) addItem(item);
+        return out;
+      }
+    } catch {
+      // Fall back to literal string if value starts with '[' (e.g. a folder named '[proj]').
+    }
+  }
+  addItem(str);
+  return out;
+}
+
+const FAMILY_ORDER = ['Gemini', 'Claude', 'GPT', '其他'];
+
 function sortedCountList(map, currentSelected = '') {
+  const selectedSet = currentSelected instanceof Set ? currentSelected : parseMultiFilter(currentSelected);
   const list = [...map.entries()]
     .map(([value, count]) => ({ value, count }))
     .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
-  if (currentSelected && !map.has(currentSelected)) {
-    list.unshift({ value: currentSelected, count: 0 });
+  for (const sel of selectedSet) {
+    if (!map.has(sel)) {
+      list.unshift({ value: sel, count: 0 });
+    }
   }
   return list;
 }
 
+function sortedFamilyList(map, currentSelected = new Set()) {
+  const ensured = new Map(map);
+  if (!ensured.has('Gemini')) ensured.set('Gemini', 0);
+  if (!ensured.has('Claude')) ensured.set('Claude', 0);
+  for (const sel of currentSelected) {
+    if (!ensured.has(sel)) ensured.set(sel, 0);
+  }
+  return [...ensured.entries()]
+    .map(([value, count]) => ({ value, count }))
+    .sort((a, b) => {
+      const ia = FAMILY_ORDER.indexOf(a.value);
+      const ib = FAMILY_ORDER.indexOf(b.value);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return b.count - a.count || a.value.localeCompare(b.value);
+    });
+}
+
 /**
- * Filter, summarize, group (model/project/session), sort, and paginate extracted step rows.
+ * Filter, summarize, group (family/model/project/session), sort, and paginate extracted step rows.
  */
 export function queryAnalytics(allSteps, query = {}, pricingConfigInput = null) {
   const rows = Array.isArray(allSteps) ? allSteps : [];
@@ -722,9 +797,10 @@ export function queryAnalytics(allSteps, query = {}, pricingConfigInput = null) 
   const toMs = query.toMs !== undefined && query.toMs !== '' && query.toMs !== null ? Number(query.toMs) : null;
   const scope = query.scope === 'main' || query.scope === 'subagent' ? query.scope : 'all';
   const sourceFilter = query.source === 'desktop' || query.source === 'cli' ? query.source : 'all';
-  const modelFilter = String(query.model || '').trim();
-  const thinkingFilter = String(query.thinkingLevel || '').trim();
-  const workspaceFilter = String(query.workspace || '').trim();
+  const familySet = parseMultiFilter(query.family, { allowComma: true });
+  const modelSet = parseMultiFilter(query.model);
+  const levelSet = parseMultiFilter(query.thinkingLevel, { allowComma: true });
+  const workspaceSet = parseMultiFilter(query.workspace);
   const convFilter = String(query.conversationId || '').trim();
   const search = String(query.q || '').trim().toLowerCase();
   const speedMode = query.speedMode === 'stream' ? 'stream' : 'step';
@@ -748,12 +824,14 @@ export function queryAnalytics(allSteps, query = {}, pricingConfigInput = null) 
   }
 
   const sourceCounts = { desktop: 0, cli: 0 };
+  const familyCounts = new Map();
   const modelCounts = new Map();
   const levelCounts = new Map();
   const workspaceCounts = new Map();
   const convFacetMap = new Map();
   const matched = [];
   const summaryAcc = createAcc();
+  const familyAccMap = new Map();
   const groupAccMap = new Map();
   const projectAccMap = new Map();
   const sessionAccMap = new Map();
@@ -768,13 +846,17 @@ export function queryAnalytics(allSteps, query = {}, pricingConfigInput = null) 
     sourceCounts[srcKey] += 1;
     if (sourceFilter !== 'all' && srcKey !== sourceFilter) continue;
 
-    modelCounts.set(s.modelDisplay, (modelCounts.get(s.modelDisplay) || 0) + 1);
+    const modelFamily = classifyModelFamily(s.modelDisplay, s.modelCode);
+    familyCounts.set(modelFamily, (familyCounts.get(modelFamily) || 0) + 1);
+    if (familySet.size === 0 || familySet.has(modelFamily)) {
+      modelCounts.set(s.modelDisplay, (modelCounts.get(s.modelDisplay) || 0) + 1);
+    }
     levelCounts.set(s.thinkingLevel, (levelCounts.get(s.thinkingLevel) || 0) + 1);
     workspaceCounts.set(s.workspaceName, (workspaceCounts.get(s.workspaceName) || 0) + 1);
 
     const stepCost = computeStepCost(s, pricingConfig);
 
-    if (!workspaceFilter || s.workspaceName === workspaceFilter) {
+    if (workspaceSet.size === 0 || workspaceSet.has(s.workspaceName)) {
       let cf = convFacetMap.get(s.conversationId);
       if (!cf) {
         cf = {
@@ -796,17 +878,19 @@ export function queryAnalytics(allSteps, query = {}, pricingConfigInput = null) 
       if (s.startedAtMs > cf.lastMs) cf.lastMs = s.startedAtMs;
     }
 
-    if (modelFilter && s.modelDisplay !== modelFilter) continue;
-    if (thinkingFilter && s.thinkingLevel !== thinkingFilter) continue;
-    if (workspaceFilter && s.workspaceName !== workspaceFilter) continue;
+    if (familySet.size > 0 && !familySet.has(modelFamily)) continue;
+    if (modelSet.size > 0 && !modelSet.has(s.modelDisplay)) continue;
+    if (levelSet.size > 0 && !levelSet.has(s.thinkingLevel)) continue;
+    if (workspaceSet.size > 0 && !workspaceSet.has(s.workspaceName)) continue;
     if (convFilter && s.conversationId !== convFilter) continue;
     if (search) {
-      const hay = `${s.convTitle} ${s.conversationId} ${s.modelDisplay} ${s.modelCode} ${s.workspaceName} ${srcKey}`.toLowerCase();
+      const hay = `${s.convTitle} ${s.conversationId} ${modelFamily} ${s.modelDisplay} ${s.modelCode} ${s.workspaceName} ${srcKey}`.toLowerCase();
       if (!hay.includes(search)) continue;
     }
 
     const enriched = {
       ...s,
+      modelFamily,
       source: srcKey,
       costUsd: roundCost(stepCost.totalUsd),
       inputCostUsd: roundCost(stepCost.inputUsd),
@@ -818,6 +902,18 @@ export function queryAnalytics(allSteps, query = {}, pricingConfigInput = null) 
 
     matched.push(enriched);
     accumulateStep(summaryAcc, enriched, stepCost);
+
+    let fg = familyAccMap.get(modelFamily);
+    if (!fg) {
+      fg = {
+        family: modelFamily,
+        models: new Set(),
+        acc: createAcc(),
+      };
+      familyAccMap.set(modelFamily, fg);
+    }
+    if (s.modelDisplay) fg.models.add(s.modelDisplay);
+    accumulateStep(fg.acc, enriched, stepCost);
 
     const gk = `${s.modelDisplay}\0${s.thinkingLevel}`;
     let g = groupAccMap.get(gk);
@@ -871,6 +967,14 @@ export function queryAnalytics(allSteps, query = {}, pricingConfigInput = null) 
     if (s.startedAtMs > sg.lastMs) sg.lastMs = s.startedAtMs;
     accumulateStep(sg.acc, enriched, stepCost);
   }
+
+  const byFamily = [...familyAccMap.values()]
+    .map((fg) => ({
+      family: fg.family,
+      models: [...fg.models],
+      ...finalizeAcc(fg.acc),
+    }))
+    .sort((a, b) => b.totalTokens - a.totalTokens || b.stepCount - a.stepCount);
 
   const byModelLevel = [...groupAccMap.values()]
     .map((g) => ({
@@ -956,6 +1060,7 @@ export function queryAnalytics(allSteps, query = {}, pricingConfigInput = null) 
 
   return {
     summary: finalizeAcc(summaryAcc),
+    byFamily,
     byModelLevel,
     byProject,
     bySession: bySessionAll.slice(0, 250),
@@ -964,9 +1069,10 @@ export function queryAnalytics(allSteps, query = {}, pricingConfigInput = null) 
       minTimeMs,
       maxTimeMs,
       sources: sourceCounts,
-      models: sortedCountList(modelCounts, modelFilter),
-      thinkingLevels: sortedCountList(levelCounts, thinkingFilter),
-      workspaces: sortedCountList(workspaceCounts, workspaceFilter),
+      families: sortedFamilyList(familyCounts, familySet),
+      models: sortedCountList(modelCounts, modelSet),
+      thinkingLevels: sortedCountList(levelCounts, levelSet),
+      workspaces: sortedCountList(workspaceCounts, workspaceSet),
       conversations,
     },
     pagination: {
@@ -977,6 +1083,165 @@ export function queryAnalytics(allSteps, query = {}, pricingConfigInput = null) 
     },
     rows: pageRows,
     allMatchedCount: totalRows,
+  };
+}
+
+function calcMetricDelta(aVal, bVal, { isRatio = false, isNullable = false } = {}) {
+  if (isNullable && (aVal === null || bVal === null)) {
+    const aNum = Number.isFinite(aVal) ? aVal : null;
+    const bNum = Number.isFinite(bVal) ? bVal : null;
+    const diff = aNum !== null && bNum !== null ? Number((aNum - bNum).toFixed(4)) : null;
+    const pct = aNum !== null && bNum !== null && bNum > 0 ? Number(((aNum - bNum) / bNum).toFixed(4)) : null;
+    const status = aNum !== null && bNum === null ? 'new' : (aNum === null && bNum !== null ? 'gone' : 'normal');
+    return { a: aNum, b: bNum, diff, pct, status };
+  }
+  const a = Number(aVal) || 0;
+  const b = Number(bVal) || 0;
+  if (isRatio) {
+    const diffPp = Number(((a - b) * 100).toFixed(2));
+    return { a, b, diff: diffPp, pct: null, status: 'normal' };
+  }
+  const diff = Number((a - b).toFixed(6));
+  const pct = b > 0 ? Number(((a - b) / b).toFixed(4)) : null;
+  const status = a > 0 && b === 0 ? 'new' : (a === 0 && b > 0 ? 'gone' : 'normal');
+  return { a, b, diff, pct, status };
+}
+
+function pickBreakdownSnapshot(row) {
+  if (!row) return null;
+  return {
+    stepCount: row.stepCount || 0,
+    conversationCount: row.conversationCount || 0,
+    totalTokens: row.totalTokens || 0,
+    totalNetTokens: row.totalNetTokens || 0,
+    totalCacheReadTokens: row.totalCacheReadTokens || 0,
+    totalOutputTokens: row.totalOutputTokens || 0,
+    totalThinkingTokens: row.totalThinkingTokens || 0,
+    cacheHitRatio: row.cacheHitRatio || 0,
+    totalCostUsd: row.totalCostUsd || 0,
+    savedCostUsd: row.savedCostUsd || 0,
+    weightedStepTokPerSec: row.weightedStepTokPerSec ?? null,
+    weightedStreamTokPerSec: row.weightedStreamTokPerSec ?? null,
+    avgTtftMs: row.avgTtftMs ?? null,
+  };
+}
+
+function buildAlignedComparisonRows(listA, listB, keyFn, labelFn, subLabelFn = () => '') {
+  const mapA = new Map();
+  const mapB = new Map();
+  for (const row of listA || []) mapA.set(keyFn(row), row);
+  for (const row of listB || []) mapB.set(keyFn(row), row);
+
+  const keys = new Set([...mapA.keys(), ...mapB.keys()]);
+  const out = [];
+  for (const key of keys) {
+    const rawA = mapA.get(key) || null;
+    const rawB = mapB.get(key) || null;
+    const base = rawA || rawB;
+    const a = pickBreakdownSnapshot(rawA);
+    const b = pickBreakdownSnapshot(rawB);
+    out.push({
+      key,
+      label: labelFn(base),
+      subLabel: subLabelFn(base),
+      a,
+      b,
+      deltaCost: calcMetricDelta(a?.totalCostUsd || 0, b?.totalCostUsd || 0),
+      deltaTokens: calcMetricDelta(a?.totalTokens || 0, b?.totalTokens || 0),
+      deltaSteps: calcMetricDelta(a?.stepCount || 0, b?.stepCount || 0),
+      deltaCachePp: calcMetricDelta(a?.cacheHitRatio || 0, b?.cacheHitRatio || 0, { isRatio: true }),
+      deltaStepSpeed: calcMetricDelta(a?.weightedStepTokPerSec ?? null, b?.weightedStepTokPerSec ?? null, { isNullable: true }),
+      deltaStreamSpeed: calcMetricDelta(a?.weightedStreamTokPerSec ?? null, b?.weightedStreamTokPerSec ?? null, { isNullable: true }),
+      status: a && !b ? 'new' : (!a && b ? 'gone' : 'normal'),
+    });
+  }
+  out.sort((x, y) => {
+    const maxCostY = Math.max(y.a?.totalCostUsd || 0, y.b?.totalCostUsd || 0);
+    const maxCostX = Math.max(x.a?.totalCostUsd || 0, x.b?.totalCostUsd || 0);
+    if (maxCostY !== maxCostX) return maxCostY - maxCostX;
+    const maxTokY = Math.max(y.a?.totalTokens || 0, y.b?.totalTokens || 0);
+    const maxTokX = Math.max(x.a?.totalTokens || 0, x.b?.totalTokens || 0);
+    return maxTokY - maxTokX;
+  });
+  return out;
+}
+
+function finiteOrNull(val) {
+  if (val === undefined || val === null || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Compare Period A (fromMs..toMs) against Period B (compareFromMs..compareToMs) under identical filters.
+ */
+export function compareAnalytics(allSteps, query = {}, pricingConfigInput = null) {
+  const shared = {
+    scope: query.scope,
+    source: query.source,
+    family: query.family,
+    model: query.model,
+    thinkingLevel: query.thinkingLevel,
+    workspace: query.workspace,
+    conversationId: query.conversationId,
+    q: query.q,
+    speedMode: query.speedMode,
+    page: 1,
+    pageSize: 20,
+  };
+
+  const resA = queryAnalytics(allSteps, { ...shared, fromMs: query.fromMs, toMs: query.toMs }, pricingConfigInput);
+  const resB = queryAnalytics(allSteps, { ...shared, fromMs: query.compareFromMs, toMs: query.compareToMs }, pricingConfigInput);
+  const sA = resA.summary;
+  const sB = resB.summary;
+
+  const delta = {
+    totalCostUsd: calcMetricDelta(sA.totalCostUsd, sB.totalCostUsd),
+    savedCostUsd: calcMetricDelta(sA.savedCostUsd, sB.savedCostUsd),
+    inputCostUsd: calcMetricDelta(sA.inputCostUsd, sB.inputCostUsd),
+    cacheCostUsd: calcMetricDelta(sA.cacheCostUsd, sB.cacheCostUsd),
+    outputCostUsd: calcMetricDelta(sA.outputCostUsd, sB.outputCostUsd),
+    totalTokens: calcMetricDelta(sA.totalTokens, sB.totalTokens),
+    netTokens: calcMetricDelta(sA.totalNetTokens, sB.totalNetTokens),
+    cacheReadTokens: calcMetricDelta(sA.totalCacheReadTokens, sB.totalCacheReadTokens),
+    outputTokens: calcMetricDelta(sA.totalOutputTokens, sB.totalOutputTokens),
+    thinkingTokens: calcMetricDelta(sA.totalThinkingTokens, sB.totalThinkingTokens),
+    stepCount: calcMetricDelta(sA.stepCount, sB.stepCount),
+    conversationCount: calcMetricDelta(sA.conversationCount, sB.conversationCount),
+    cacheHitRatio: calcMetricDelta(sA.cacheHitRatio, sB.cacheHitRatio, { isRatio: true }),
+    weightedStepTokPerSec: calcMetricDelta(sA.weightedStepTokPerSec, sB.weightedStepTokPerSec, { isNullable: true }),
+    weightedStreamTokPerSec: calcMetricDelta(sA.weightedStreamTokPerSec, sB.weightedStreamTokPerSec, { isNullable: true }),
+    avgTtftMs: calcMetricDelta(sA.avgTtftMs, sB.avgTtftMs, { isNullable: true }),
+    totalDurationMs: calcMetricDelta(sA.totalDurationMs, sB.totalDurationMs),
+  };
+
+  const tables = {
+    byFamily: buildAlignedComparisonRows(resA.byFamily, resB.byFamily, (r) => r.family, (r) => r.family),
+    byModelLevel: buildAlignedComparisonRows(
+      resA.byModelLevel,
+      resB.byModelLevel,
+      (r) => `${r.modelDisplay}\0${r.thinkingLevel}`,
+      (r) => r.modelDisplay,
+      (r) => r.thinkingLevel,
+    ),
+    byProject: buildAlignedComparisonRows(resA.byProject, resB.byProject, (r) => r.workspaceName, (r) => r.workspaceName),
+  };
+
+  return {
+    periodA: {
+      fromMs: finiteOrNull(query.fromMs),
+      toMs: finiteOrNull(query.toMs),
+      summary: sA,
+      byFamily: resA.byFamily,
+    },
+    periodB: {
+      fromMs: finiteOrNull(query.compareFromMs),
+      toMs: finiteOrNull(query.compareToMs),
+      summary: sB,
+      byFamily: resB.byFamily,
+    },
+    delta,
+    tables,
   };
 }
 

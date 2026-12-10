@@ -6,6 +6,9 @@
   const BREAKDOWN_OPEN_KEY = 'agy-token-analytics-bd-open-v2';
   const DETAILS_OPEN_KEY = 'agy-token-analytics-dt-open-v2';
   const DETAIL_MODE_KEY = 'agy-token-analytics-dt-mode-v2';
+  const QUOTA_OPEN_KEY = 'agy-token-analytics-quota-open-v1';
+  const QUOTA_WIN_KEY = 'agy-token-analytics-quota-win-v1';
+  const QUOTA_POOL_KEY = 'agy-token-analytics-quota-pool-v1';
 
   const PRESET_LABELS = {
     '1h': '近 1 小时',
@@ -75,7 +78,35 @@
     return { fromMs: null, toMs: null };
   }
 
+  function parseParamList(raw, { allowComma = false } = {}) {
+    if (!raw) return [];
+    const text = String(raw).trim();
+    if (!text) return [];
+    if (text.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(text);
+        if (Array.isArray(parsed)) {
+          return [...new Set(parsed.map((v) => String(v ?? '').trim()).filter(Boolean))];
+        }
+      } catch {
+        // Fallback to literal string.
+      }
+    }
+    if (allowComma && text.includes(',')) {
+      return [...new Set(text.split(',').map((s) => s.trim()).filter(Boolean))];
+    }
+    return [text];
+  }
+
+  function encodeParamList(arr) {
+    const clean = [...new Set((arr || []).map((v) => String(v ?? '').trim()).filter(Boolean))];
+    if (!clean.length) return '';
+    if (clean.length === 1) return clean[0];
+    return JSON.stringify(clean);
+  }
+
   const validPresets = new Set([...Object.keys(PRESET_LABELS), 'custom']);
+  const validComparePresets = new Set(['prev_period', 'prev_week', 'yesterday', '7d', '30d', 'custom']);
   const initPreset = validPresets.has(params.get('preset')) ? params.get('preset') : '7d';
   const initRange = initPreset === 'custom'
     ? {
@@ -88,11 +119,18 @@
   const initStartYmd = Number.isFinite(initRange.fromMs) ? toYmd(initRange.fromMs) : toYmd(Date.now() - 7 * 86_400_000);
   const initEndYmd = Number.isFinite(initRange.toMs) ? toYmd(initRange.toMs) : toYmd(Date.now());
 
+  const initCmpFrom = params.get('compareFromMs') ? Number(params.get('compareFromMs')) : null;
+  const initCmpTo = params.get('compareToMs') ? Number(params.get('compareToMs')) : null;
+  const initCmpStartYmd = Number.isFinite(initCmpFrom) ? toYmd(initCmpFrom) : toYmd(Date.now() - 14 * 86_400_000);
+  const initCmpEndYmd = Number.isFinite(initCmpTo) ? toYmd(initCmpTo) : toYmd(Date.now() - 8 * 86_400_000);
+
   const savedScope = params.get('scope') || loadPref(SCOPE_PREF_KEY, 'all');
   const savedSpeed = params.get('speedMode') || loadPref(SPEED_PREF_KEY, 'step');
   const savedSource = params.get('source') || loadPref(SOURCE_PREF_KEY, 'all');
   const savedSummaryTab = params.get('summaryTab') || 'model';
   const savedDetailMode = params.get('detailMode') || loadPref(DETAIL_MODE_KEY, 'session');
+  const savedQuotaWin = params.get('quotaWindow') || loadPref(QUOTA_WIN_KEY, 'weekly');
+  const savedQuotaPool = loadPref(QUOTA_POOL_KEY, 'gemini');
 
   const state = {
     preset: initPreset,
@@ -111,9 +149,10 @@
     source: ['all', 'desktop', 'cli'].includes(savedSource) ? savedSource : 'all',
     scope: ['all', 'main', 'subagent'].includes(savedScope) ? savedScope : 'all',
     speedMode: savedSpeed === 'stream' ? 'stream' : 'step',
-    model: params.get('model') || '',
-    thinkingLevel: params.get('thinkingLevel') || '',
-    workspace: params.get('workspace') || '',
+    families: parseParamList(params.get('family'), { allowComma: true }),
+    models: parseParamList(params.get('model')),
+    thinkingLevels: parseParamList(params.get('thinkingLevel'), { allowComma: true }),
+    workspaces: parseParamList(params.get('workspace')),
     conversationId: params.get('filterConv') || '',
     q: params.get('q') || '',
     sortBy: params.get('sortBy') || 'time',
@@ -125,6 +164,34 @@
     detailMode: ['project', 'session', 'flat'].includes(savedDetailMode) ? savedDetailMode : 'session',
     breakdownOpen: loadPref(BREAKDOWN_OPEN_KEY, 'true') !== 'false',
     detailsOpen: loadPref(DETAILS_OPEN_KEY, 'true') !== 'false',
+
+    compare: {
+      active: params.get('compareActive') === '1',
+      popoverOpen: false,
+      preset: validComparePresets.has(params.get('comparePreset')) ? params.get('comparePreset') : 'prev_period',
+      fromMs: Number.isFinite(initCmpFrom) ? initCmpFrom : null,
+      toMs: Number.isFinite(initCmpTo) ? initCmpTo : null,
+      rangeStart: initCmpStartYmd,
+      rangeEnd: initCmpEndYmd,
+      pickingSecond: false,
+      startHhmm: '00:00',
+      endHhmm: '23:59',
+      calYear: nowDate.getFullYear(),
+      calMonth: nowDate.getMonth(),
+      tab: ['family', 'model', 'project'].includes(params.get('compareTab')) ? params.get('compareTab') : 'family',
+      data: null,
+      loading: false,
+    },
+
+    quota: {
+      open: loadPref(QUOTA_OPEN_KEY, 'true') !== 'false',
+      window: savedQuotaWin === '5h' ? '5h' : 'weekly',
+      poolKey: savedQuotaPool === 'claude_gpt' ? 'claude_gpt' : 'gemini',
+      loading: false,
+      savingManual: false,
+      data: null,
+      error: '',
+    },
 
     expandedIds: new Set(),
     expandedProjects: new Set(),
@@ -145,6 +212,7 @@
   };
 
   let querySeq = 0;
+  let compareSeq = 0;
   let toastTimer = 0;
   let searchTimer = 0;
   const kpiAnimState = new Map();
@@ -357,33 +425,36 @@
     const build = (sel, current) => {
       if (!sel) return;
       const list = opts.includes(current) ? opts : [...opts, current].sort();
-      sel.innerHTML = list.map((v) => `<option value="${v}">${v}</option>`).join('');
-      sel.value = current;
+      const hasCurrent = Array.from(sel.options || []).some((o) => o.value === current);
+      if (!sel.options || sel.options.length === 0 || !hasCurrent) {
+        sel.innerHTML = list.map((v) => `<option value="${v}">${v}</option>`).join('');
+      }
+      if (sel.value !== current) sel.value = current;
     };
     build($('time-start-hhmm'), state.startHhmm);
     build($('time-end-hhmm'), state.endHhmm);
+    build($('cmp-time-start-hhmm'), state.compare.startHhmm);
+    build($('cmp-time-end-hhmm'), state.compare.endHhmm);
   }
   populateTimeSelects();
 
-  function renderCalendarPopover() {
-    const label = $('cal-month-label');
-    const grid = $('cal-grid');
+  function renderCalendarGrid({ labelId, gridId, startDisplayId, endDisplayId, hintId, calYear, calMonth, rangeStart, rangeEnd, pickingSecond }) {
+    const label = $(labelId);
+    const grid = $(gridId);
     if (!label || !grid) return;
-    const y = state.calYear;
-    const m = state.calMonth;
-    label.textContent = `${y} 年 ${pad2(m + 1)} 月`;
+    label.textContent = `${calYear} 年 ${pad2(calMonth + 1)} 月`;
 
-    const firstDay = new Date(y, m, 1).getDay();
+    const firstDay = new Date(calYear, calMonth, 1).getDay();
     const offset = (firstDay + 6) % 7;
-    const daysInMonth = new Date(y, m + 1, 0).getDate();
+    const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
     const todayIso = toYmd(Date.now());
     const cells = [];
     for (let i = 0; i < offset; i += 1) cells.push('<div></div>');
     for (let d = 1; d <= daysInMonth; d += 1) {
-      const iso = `${y}-${pad2(m + 1)}-${pad2(d)}`;
-      const isStart = iso === state.rangeStart;
-      const isEnd = iso === state.rangeEnd;
-      const inRange = state.rangeStart && state.rangeEnd && iso > state.rangeStart && iso < state.rangeEnd;
+      const iso = `${calYear}-${pad2(calMonth + 1)}-${pad2(d)}`;
+      const isStart = iso === rangeStart;
+      const isEnd = iso === rangeEnd;
+      const inRange = rangeStart && rangeEnd && iso > rangeStart && iso < rangeEnd;
       const isToday = iso === todayIso;
       const cls = ['cal-day'];
       if (isStart || isEnd) cls.push('is-edge');
@@ -393,14 +464,47 @@
     }
     grid.innerHTML = cells.join('');
 
-    if ($('cal-start-display')) $('cal-start-display').textContent = state.rangeStart || '未选';
-    if ($('cal-end-display')) $('cal-end-display').textContent = state.rangeEnd || state.rangeStart || '未选';
-    if ($('cal-hint')) {
-      $('cal-hint').textContent = state.pickingSecond
+    if ($(startDisplayId)) $(startDisplayId).textContent = rangeStart || '未选';
+    if ($(endDisplayId)) $(endDisplayId).textContent = rangeEnd || rangeStart || '未选';
+    if ($(hintId)) {
+      $(hintId).textContent = pickingSecond
         ? '请再点选结束日期…'
-        : `已选区间：${state.rangeStart || '—'} ~ ${state.rangeEnd || state.rangeStart || '—'}`;
+        : `已选区间：${rangeStart || '—'} ~ ${rangeEnd || rangeStart || '—'}`;
     }
     populateTimeSelects();
+  }
+
+  function renderCalendarPopover() {
+    renderCalendarGrid({
+      labelId: 'cal-month-label',
+      gridId: 'cal-grid',
+      startDisplayId: 'cal-start-display',
+      endDisplayId: 'cal-end-display',
+      hintId: 'cal-hint',
+      calYear: state.calYear,
+      calMonth: state.calMonth,
+      rangeStart: state.rangeStart,
+      rangeEnd: state.rangeEnd,
+      pickingSecond: state.pickingSecond,
+    });
+  }
+
+  function renderCompareCalendarPopover() {
+    if ($('compare-current-a-badge')) {
+      $('compare-current-a-badge').textContent = `当前 A：${formatPeriodALabel()}`;
+    }
+    renderCalendarGrid({
+      labelId: 'cmp-cal-month-label',
+      gridId: 'cmp-cal-grid',
+      startDisplayId: 'cmp-cal-start-display',
+      endDisplayId: 'cmp-cal-end-display',
+      hintId: 'cmp-cal-hint',
+      calYear: state.compare.calYear,
+      calMonth: state.compare.calMonth,
+      rangeStart: state.compare.rangeStart,
+      rangeEnd: state.compare.rangeEnd,
+      pickingSecond: state.compare.pickingSecond,
+    });
   }
 
   function formatTimeTriggerLabel() {
@@ -415,26 +519,119 @@
     return '自定义 / 月历';
   }
 
+  function formatPeriodALabel() {
+    if (state.preset !== 'custom' && PRESET_LABELS[state.preset]) {
+      return PRESET_LABELS[state.preset];
+    }
+    if (Number.isFinite(state.fromMs) || Number.isFinite(state.toMs)) {
+      const s = Number.isFinite(state.fromMs) ? fmtTime(state.fromMs).slice(0, 11) : '最早';
+      const e = Number.isFinite(state.toMs) ? fmtTime(state.toMs).slice(0, 11) : '此刻';
+      return `${s} ~ ${e}`;
+    }
+    return '全部历史';
+  }
+
+  function getPeriodABoundsForCompare() {
+    if (state.preset !== 'custom' && state.preset !== 'all') {
+      const r = computePresetRange(state.preset);
+      const aTo = Number.isFinite(r.toMs) ? r.toMs : Date.now();
+      const aFrom = Number.isFinite(r.fromMs) ? r.fromMs : aTo - 7 * 86_400_000;
+      return { fromMs: aFrom, toMs: aTo, usedAllFallback: false };
+    }
+    if (Number.isFinite(state.fromMs) || Number.isFinite(state.toMs)) {
+      const aTo = Number.isFinite(state.toMs) ? state.toMs : Date.now();
+      const aFrom = Number.isFinite(state.fromMs) ? state.fromMs : aTo - 7 * 86_400_000;
+      return { fromMs: aFrom, toMs: aTo, usedAllFallback: false };
+    }
+    const nowMs = Date.now();
+    return { fromMs: nowMs - 7 * 86_400_000, toMs: nowMs, usedAllFallback: true };
+  }
+
+  function computeCompareRange(preset) {
+    let fromMs = null;
+    let toMs = null;
+    let fallbackNote = '';
+    if (preset === 'prev_period') {
+      const a = getPeriodABoundsForCompare();
+      const dur = Math.max(60_000, a.toMs - a.fromMs);
+      toMs = a.fromMs - 1;
+      fromMs = toMs - dur;
+      if (a.usedAllFallback) {
+        fallbackNote = '当前期为「全部历史」无起止边界，已取近 7 天上一周期作为基准期 B';
+      }
+    } else if (preset === 'prev_week') {
+      const a = getPeriodABoundsForCompare();
+      fromMs = a.fromMs - 7 * 86_400_000;
+      toMs = a.toMs - 7 * 86_400_000;
+    } else {
+      const r = computePresetRange(preset);
+      fromMs = r.fromMs;
+      toMs = Number.isFinite(r.toMs) ? r.toMs : Date.now();
+    }
+    return { fromMs, toMs, fallbackNote };
+  }
+
+  function applyCompareBoundsToState(fromMs, toMs, preset) {
+    state.compare.preset = preset;
+    state.compare.fromMs = Number.isFinite(fromMs) ? fromMs : null;
+    state.compare.toMs = Number.isFinite(toMs) ? toMs : null;
+    if (Number.isFinite(fromMs)) {
+      const d = new Date(fromMs);
+      state.compare.rangeStart = toYmd(fromMs);
+      state.compare.startHhmm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+      state.compare.calYear = d.getFullYear();
+      state.compare.calMonth = d.getMonth();
+    }
+    if (Number.isFinite(toMs)) {
+      const d = new Date(toMs);
+      state.compare.rangeEnd = toYmd(toMs);
+      state.compare.endHhmm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    }
+    state.compare.pickingSecond = false;
+  }
+
+  function buildSharedFilterParams(usp, { overrideConvId = undefined } = {}) {
+    usp.set('scope', state.scope);
+    usp.set('source', state.source);
+    usp.set('speedMode', state.speedMode);
+    const fStr = encodeParamList(state.families);
+    const mStr = encodeParamList(state.models);
+    const lStr = encodeParamList(state.thinkingLevels);
+    const wStr = encodeParamList(state.workspaces);
+    if (fStr) usp.set('family', fStr);
+    if (mStr) usp.set('model', mStr);
+    if (lStr) usp.set('thinkingLevel', lStr);
+    if (wStr) usp.set('workspace', wStr);
+    const cid = overrideConvId !== undefined ? overrideConvId : state.conversationId;
+    if (cid) usp.set('conversationId', cid);
+    if (state.q && overrideConvId === undefined) usp.set('q', state.q);
+  }
+
   function buildQueryString({ forExport = false, includePage = true, forBrowser = false, overrideConvId = undefined } = {}) {
     const usp = new URLSearchParams();
     if (!forExport && state.preset) usp.set('preset', state.preset);
     if (Number.isFinite(state.fromMs)) usp.set('fromMs', String(state.fromMs));
     if (Number.isFinite(state.toMs)) usp.set('toMs', String(state.toMs));
-    usp.set('scope', state.scope);
-    usp.set('source', state.source);
-    usp.set('speedMode', state.speedMode);
-    if (state.model) usp.set('model', state.model);
-    if (state.thinkingLevel) usp.set('thinkingLevel', state.thinkingLevel);
-    if (state.workspace) usp.set('workspace', state.workspace);
-    const cid = overrideConvId !== undefined ? overrideConvId : state.conversationId;
-    if (cid) usp.set(forBrowser ? 'filterConv' : 'conversationId', cid);
-    if (state.q && overrideConvId === undefined) usp.set('q', state.q);
+    buildSharedFilterParams(usp, { overrideConvId });
+    if (forBrowser && usp.has('conversationId')) {
+      const cid = usp.get('conversationId');
+      usp.delete('conversationId');
+      usp.set('filterConv', cid);
+    }
     usp.set('sortBy', state.sortBy);
     usp.set('sortDir', state.sortDir);
     if (forBrowser) {
       usp.set('summaryTab', state.summaryTab);
       usp.set('detailMode', state.detailMode);
       usp.set('currency', state.pricing?.currency || 'USD');
+      if (state.compare.active) {
+        usp.set('compareActive', '1');
+        if (state.compare.preset) usp.set('comparePreset', state.compare.preset);
+        if (Number.isFinite(state.compare.fromMs)) usp.set('compareFromMs', String(state.compare.fromMs));
+        if (Number.isFinite(state.compare.toMs)) usp.set('compareToMs', String(state.compare.toMs));
+        usp.set('compareTab', state.compare.tab);
+      }
+      usp.set('quotaWindow', state.quota.window);
     }
     if (includePage && !forExport) {
       usp.set('page', String(state.page));
@@ -443,6 +640,32 @@
       usp.set('pageSize', String(state.pageSize));
     }
     return usp.toString();
+  }
+
+  function buildCompareQueryString() {
+    const usp = new URLSearchParams();
+    const aBounds = state.preset === 'all' && !Number.isFinite(state.fromMs) && !Number.isFinite(state.toMs) && state.compare.preset === 'prev_period'
+      ? getPeriodABoundsForCompare()
+      : { fromMs: state.fromMs, toMs: Number.isFinite(state.toMs) ? state.toMs : (Number.isFinite(state.fromMs) ? Date.now() : null) };
+    if (Number.isFinite(aBounds.fromMs)) usp.set('fromMs', String(aBounds.fromMs));
+    if (Number.isFinite(aBounds.toMs)) usp.set('toMs', String(aBounds.toMs));
+    if (Number.isFinite(state.compare.fromMs)) usp.set('compareFromMs', String(state.compare.fromMs));
+    if (Number.isFinite(state.compare.toMs)) usp.set('compareToMs', String(state.compare.toMs));
+    buildSharedFilterParams(usp);
+    return usp.toString();
+  }
+
+  function positionPopover(popEl) {
+    if (!popEl || popEl.classList.contains('hidden')) return;
+    const chromeRect = $('sticky-chrome')?.getBoundingClientRect();
+    const belowTop = chromeRect ? Math.round(chromeRect.bottom + 6) : 72;
+    const availBelow = window.innerHeight - belowTop - 10;
+    const top = availBelow >= 340
+      ? belowTop
+      : Math.max(10, Math.min(belowTop, 56));
+    const maxHeight = Math.max(240, window.innerHeight - top - 10);
+    popEl.style.top = `${top}px`;
+    popEl.style.maxHeight = `${maxHeight}px`;
   }
 
   function syncControlsFromState() {
@@ -470,11 +693,44 @@
     if ($('time-trigger-label')) $('time-trigger-label').textContent = formatTimeTriggerLabel();
     $('btn-time-trigger')?.setAttribute('aria-expanded', state.timePopoverOpen ? 'true' : 'false');
     $('time-popover')?.classList.toggle('hidden', !state.timePopoverOpen);
-    if (state.timePopoverOpen) renderCalendarPopover();
+    if (state.timePopoverOpen) {
+      renderCalendarPopover();
+      positionPopover($('time-popover'));
+    }
+
+    const cmpTrig = $('btn-compare-trigger');
+    if (cmpTrig) {
+      cmpTrig.classList.toggle('is-compare-active', state.compare.active || state.compare.popoverOpen);
+      cmpTrig.setAttribute('aria-expanded', state.compare.popoverOpen ? 'true' : 'false');
+    }
+    if ($('compare-trigger-label')) {
+      if (state.compare.active && (Number.isFinite(state.compare.fromMs) || Number.isFinite(state.compare.toMs))) {
+        const bs = Number.isFinite(state.compare.fromMs) ? toYmd(state.compare.fromMs).slice(5) : '最早';
+        const be = Number.isFinite(state.compare.toMs) ? toYmd(state.compare.toMs).slice(5) : '此刻';
+        $('compare-trigger-label').textContent = `vs ${bs}~${be}`;
+      } else {
+        $('compare-trigger-label').textContent = '对比';
+      }
+    }
+    $('compare-popover')?.classList.toggle('hidden', !state.compare.popoverOpen);
+    $('btn-exit-compare-pop')?.classList.toggle('hidden', !state.compare.active);
+    if (state.compare.popoverOpen) {
+      renderCompareCalendarPopover();
+      positionPopover($('compare-popover'));
+    }
+
+    document.querySelectorAll('#compare-preset-group [data-compare-preset]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.comparePreset === state.compare.preset);
+    });
+    document.querySelectorAll('#compare-tab-seg [data-compare-tab]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.compareTab === state.compare.tab);
+    });
+    renderFamilyPills();
 
     const cur = state.pricing?.currency === 'CNY' ? 'CNY' : 'USD';
     if ($('pricing-trigger-label')) $('pricing-trigger-label').textContent = `${cur === 'CNY' ? '¥ CNY' : '$ USD'} · 费率`;
     if ($('kpi-cost-label')) $('kpi-cost-label').textContent = `参考 API 消耗 (${cur})`;
+    if ($('quota-th-full-cost')) $('quota-th-full-cost').textContent = `推算满池金额 (${cur})`;
     if ($('bd-cost-th')) $('bd-cost-th').textContent = `费用 (${cur})`;
     if ($('proj-cost-th')) $('proj-cost-th').textContent = `费用 (${cur})`;
     if ($('sess-cost-th')) $('sess-cost-th').textContent = `费用 (${cur})`;
@@ -509,8 +765,17 @@
 
     $('btn-toggle-breakdown')?.setAttribute('aria-expanded', state.breakdownOpen ? 'true' : 'false');
     $('breakdown-collapse')?.classList.toggle('is-open', state.breakdownOpen);
+    $('btn-toggle-quota-est')?.setAttribute('aria-expanded', state.quota.open ? 'true' : 'false');
+    $('quota-est-collapse')?.classList.toggle('is-open', state.quota.open);
     $('btn-toggle-details')?.setAttribute('aria-expanded', state.detailsOpen ? 'true' : 'false');
     $('details-collapse')?.classList.toggle('is-open', state.detailsOpen);
+
+    document.querySelectorAll('#quota-window-seg [data-quota-win]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.quotaWin === state.quota.window);
+    });
+    document.querySelectorAll('#quota-pool-seg [data-quota-pool]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.quotaPool === state.quota.poolKey);
+    });
 
     $('summary-model-view')?.classList.toggle('hidden', state.summaryTab !== 'model');
     $('summary-project-view')?.classList.toggle('hidden', state.summaryTab !== 'project');
@@ -542,10 +807,12 @@
       state.preset !== '7d' ||
       state.scope !== 'all' ||
       state.source !== 'all' ||
-      state.model ||
-      state.thinkingLevel ||
-      state.workspace ||
+      state.families.length > 0 ||
+      state.models.length > 0 ||
+      state.thinkingLevels.length > 0 ||
+      state.workspaces.length > 0 ||
       state.conversationId ||
+      state.compare.active ||
       state.q
     );
     $('btn-reset')?.classList.toggle('has-active-filters', hasActiveFilters);
@@ -553,6 +820,45 @@
     syncAllCustomSelects();
     syncSlidingPills();
     requestAnimationFrame(syncSlidingPills);
+  }
+
+  function renderFamilyPills() {
+    const group = $('family-filter-group');
+    if (!group) return;
+    const rawFacets = Array.isArray(state.data?.facets?.families) && state.data.facets.families.length
+      ? state.data.facets.families
+      : [{ value: 'Gemini', count: null }, { value: 'Claude', count: null }];
+    const countMap = new Map(rawFacets.map((it) => [it.value, it.count]));
+    const keys = [];
+    for (const base of ['Gemini', 'Claude', 'GPT', '其他']) {
+      if (base === 'Gemini' || base === 'Claude' || (countMap.get(base) || 0) > 0 || state.families.includes(base)) {
+        keys.push(base);
+      }
+    }
+    for (const [k] of countMap) {
+      if (!keys.includes(k)) keys.push(k);
+    }
+
+    const toneFor = (fam) => (fam === 'Gemini' ? 'gemini' : (fam === 'Claude' ? 'claude' : (fam === 'GPT' ? 'gpt' : 'other')));
+    group.innerHTML = keys.map((fam) => {
+      const cnt = countMap.get(fam);
+      const cntTxt = cnt === null || cnt === undefined ? '—' : String(cnt);
+      const active = state.families.includes(fam);
+      return `
+        <button type="button" class="family-pill${active ? ' active' : ''}" data-family="${esc(fam)}" data-tone="${toneFor(fam)}" aria-pressed="${active ? 'true' : 'false'}">
+          <span class="family-dot" aria-hidden="true"></span>
+          <span class="family-name">${esc(fam)}</span>
+          <span class="family-cnt">${esc(cntTxt)}</span>
+        </button>
+      `;
+    }).join('');
+
+    const hintEl = $('family-strip-hint');
+    if (hintEl) {
+      hintEl.textContent = state.families.length > 0
+        ? `已选 ${state.families.length} 项：${state.families.join(' + ')}`
+        : '可多选 · 未选即全部';
+    }
   }
 
   const customSelectMap = new Map();
@@ -604,6 +910,25 @@
     customSelectMap.forEach((rec) => rec.sync());
   }
 
+  function trapScrollBoundary(el) {
+    if (!el || el.dataset.scrollTrapped) return;
+    el.dataset.scrollTrapped = '1';
+    el.addEventListener('wheel', (e) => {
+      const dy = e.deltaY;
+      const dx = e.deltaX;
+      const maxTop = el.scrollHeight - el.clientHeight;
+      if (maxTop <= 0) {
+        if (Math.abs(dy) >= Math.abs(dx)) e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if ((dy < 0 && el.scrollTop <= 0) || (dy > 0 && el.scrollTop >= maxTop - 1)) {
+        e.preventDefault();
+      }
+      e.stopPropagation();
+    }, { passive: false });
+  }
+
   function enhanceCustomSelect(selectEl, defaultVal = '') {
     if (!selectEl || customSelectMap.has(selectEl)) return;
     selectEl.classList.add('ta-native-select-hidden');
@@ -634,6 +959,7 @@
     const inner = document.createElement('div');
     inner.className = 'ta-dd-menu-inner';
     menu.appendChild(inner);
+    trapScrollBoundary(menu);
     document.body.appendChild(menu);
 
     const valSpan = trigger.querySelector('.ta-dd-val');
@@ -685,7 +1011,7 @@
       });
     }
 
-    const rec = { wrapper, trigger, menu, sync };
+    const rec = { wrapper, trigger, menu, sync, isMulti: false };
     customSelectMap.set(selectEl, rec);
     sync();
 
@@ -723,14 +1049,201 @@
     });
   }
 
-  function populateSelect(el, items, currentValue, defaultLabel) {
+  function enhanceMultiSelect(selectEl, { getSelected, setSelected, defaultLabel, shortName, onChange }) {
+    if (!selectEl || customSelectMap.has(selectEl)) return;
+    selectEl.classList.add('ta-native-select-hidden');
+    selectEl.tabIndex = -1;
+
+    const wrapper = document.createElement('div');
+    wrapper.className = 'ta-dd';
+
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'ta-dd-trigger';
+    trigger.setAttribute('aria-haspopup', 'listbox');
+    trigger.setAttribute('aria-expanded', 'false');
+    if (selectEl.getAttribute('aria-label')) {
+      trigger.setAttribute('aria-label', selectEl.getAttribute('aria-label'));
+    }
+    trigger.innerHTML =
+      '<span class="ta-dd-val"></span>' +
+      '<svg class="ta-dd-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+      '<path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+    wrapper.appendChild(trigger);
+    selectEl.insertAdjacentElement('afterend', wrapper);
+
+    const menu = document.createElement('div');
+    menu.className = 'ta-dd-menu ta-dd-multi';
+    menu.setAttribute('role', 'listbox');
+    menu.setAttribute('aria-multiselectable', 'true');
+    const inner = document.createElement('div');
+    inner.className = 'ta-dd-menu-inner';
+    menu.appendChild(inner);
+    trapScrollBoundary(menu);
+    document.body.appendChild(menu);
+
+    const valSpan = trigger.querySelector('.ta-dd-val');
+
+    function moveTrack(item) {
+      const track = inner.querySelector('.ta-dd-track');
+      if (!track || !item) return;
+      track.style.height = `${item.offsetHeight}px`;
+      track.style.transform = `translateY(${item.offsetTop}px)`;
+      track.style.opacity = '1';
+    }
+
+    function sync() {
+      const selected = Array.isArray(getSelected()) ? getSelected() : [];
+      const selectedSet = new Set(selected);
+      const opts = Array.from(selectEl.options || []).filter((o) => o.value !== '');
+      const validValues = opts.map((o) => o.value);
+
+      let trigText = defaultLabel;
+      if (selected.length === 1) {
+        const hit = opts.find((o) => o.value === selected[0]);
+        trigText = hit ? (hit.dataset.label || hit.value) : selected[0];
+      } else if (selected.length > 1) {
+        trigText = `${shortName} · ${selected.length} 项`;
+      }
+      if (valSpan) valSpan.textContent = trigText;
+      trigger.title = selected.length > 0 ? selected.join(' / ') : defaultLabel;
+      wrapper.classList.toggle('is-filtered', selected.length > 0);
+
+      inner.innerHTML = '';
+
+      const head = document.createElement('div');
+      head.className = 'ta-dd-menu-head';
+      head.innerHTML =
+        `<span class="ta-dd-multi-stat">${selected.length > 0 ? `已选 ${selected.length} 项` : `全部${shortName}`}</span>` +
+        '<span class="ta-dd-multi-actions">' +
+        (validValues.length > 1 ? '<button type="button" class="ta-dd-mini-btn" data-dd-action="all">全选</button>' : '') +
+        (selected.length > 0 ? '<button type="button" class="ta-dd-mini-btn" data-dd-action="clear">清空</button>' : '') +
+        '<button type="button" class="ta-dd-mini-btn is-done" data-dd-action="done">完成</button>' +
+        '</span>';
+      head.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const actBtn = e.target?.closest?.('[data-dd-action]');
+        if (!actBtn) return;
+        const act = actBtn.dataset.ddAction;
+        if (act === 'done') {
+          closeActiveDropdown();
+          return;
+        }
+        if (act === 'clear') {
+          setSelected([]);
+          sync();
+          onChange([]);
+          return;
+        }
+        if (act === 'all') {
+          const allNext = [...new Set([...selected, ...validValues])];
+          setSelected(allNext);
+          sync();
+          onChange(allNext);
+        }
+      });
+      inner.appendChild(head);
+
+      const track = document.createElement('div');
+      track.className = 'ta-dd-track';
+      track.setAttribute('aria-hidden', 'true');
+      inner.appendChild(track);
+
+      if (!opts.length) {
+        const empty = document.createElement('div');
+        empty.className = 'empty-cell';
+        empty.style.padding = '10px 8px';
+        empty.textContent = '暂无可选项';
+        inner.appendChild(empty);
+        return;
+      }
+
+      opts.forEach((opt, idx) => {
+        const isSel = selectedSet.has(opt.value);
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'ta-dd-item' + (isSel ? ' is-selected' : '');
+        item.setAttribute('role', 'option');
+        item.setAttribute('aria-selected', String(isSel));
+        item.dataset.val = opt.value;
+        item.title = opt.textContent;
+        item.style.setProperty('--dd-d', `${Math.min(idx, 10) * 20}ms`);
+        const tone = dotToneForOption(selectEl.id, opt.value);
+        const rawLabel = opt.dataset.label || opt.value;
+        const rawCount = opt.dataset.count;
+        item.innerHTML =
+          `<span class="ta-dd-check" aria-hidden="true">${isSel ? '✓' : ''}</span>` +
+          `<span class="ta-dd-dot ${tone}"></span>` +
+          `<span class="ta-dd-item-txt">${esc(rawLabel)}</span>` +
+          (rawCount !== undefined ? `<span class="ta-dd-count-tag">${esc(rawCount)}</span>` : '');
+
+        item.addEventListener('mouseenter', () => moveTrack(item));
+        item.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const cur = Array.isArray(getSelected()) ? [...getSelected()] : [];
+          const i = cur.indexOf(opt.value);
+          if (i >= 0) cur.splice(i, 1);
+          else cur.push(opt.value);
+          setSelected(cur);
+          sync();
+          onChange(cur);
+        });
+        inner.appendChild(item);
+      });
+    }
+
+    const rec = { wrapper, trigger, menu, sync, isMulti: true };
+    customSelectMap.set(selectEl, rec);
+    sync();
+
+    trigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = openDdRec !== rec;
+      closeActiveDropdown();
+      if (!willOpen) return;
+
+      sync();
+      menu.style.visibility = 'hidden';
+      menu.classList.add('is-open');
+      const trigRect = trigger.getBoundingClientRect();
+      const menuW = Math.max(menu.offsetWidth, trigRect.width, 200);
+      const menuH = Math.min(menu.scrollHeight || 180, 280);
+      const fitsBelow = trigRect.bottom + 6 + menuH <= window.innerHeight - 8;
+      const top = fitsBelow
+        ? trigRect.bottom + 6
+        : Math.max(8, trigRect.top - 6 - menuH);
+      const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, trigRect.left));
+      menu.classList.toggle('is-above', !fitsBelow);
+      menu.style.minWidth = `${Math.round(menuW)}px`;
+      menu.style.top = `${Math.round(top)}px`;
+      menu.style.left = `${Math.round(left)}px`;
+      menu.style.visibility = '';
+
+      openDdRec = rec;
+      wrapper.classList.add('is-open');
+      trigger.setAttribute('aria-expanded', 'true');
+      const firstSel = inner.querySelector('.ta-dd-item.is-selected') || inner.querySelector('.ta-dd-item');
+      requestAnimationFrame(() => moveTrack(firstSel));
+    });
+  }
+
+  function populateSelect(el, items, currentValues, defaultLabel) {
     if (!el) return;
+    const selectedArr = Array.isArray(currentValues) ? currentValues : (currentValues ? [currentValues] : []);
     const opts = [`<option value="">${esc(defaultLabel)}</option>`];
+    const seen = new Set();
     for (const it of items || []) {
-      opts.push(`<option value="${esc(it.value)}">${esc(it.value)} (${it.count})</option>`);
+      seen.add(it.value);
+      opts.push(`<option value="${esc(it.value)}" data-label="${esc(it.value)}" data-count="${it.count}">${esc(it.value)} (${it.count})</option>`);
+    }
+    for (const val of selectedArr) {
+      if (val && !seen.has(val)) {
+        opts.push(`<option value="${esc(val)}" data-label="${esc(val)}" data-count="0">${esc(val)} (0)</option>`);
+      }
     }
     el.innerHTML = opts.join('');
-    el.value = currentValue || '';
+    el.value = selectedArr[0] || '';
     syncCustomSelect(el);
   }
 
@@ -802,7 +1315,7 @@
         tbody.innerHTML = '<tr><td colspan="9" class="empty-cell">当前筛选条件下暂无模型记录</td></tr>';
       } else {
         tbody.innerHTML = groups.map((g) => {
-          const selected = state.model === g.modelDisplay && state.thinkingLevel === g.thinkingLevel;
+          const selected = state.models.includes(g.modelDisplay) && (state.thinkingLevels.length === 0 || state.thinkingLevels.includes(g.thinkingLevel));
           const spd = isStream ? g.weightedStreamTokPerSec : g.weightedStepTokPerSec;
           const otherSpd = isStream ? g.weightedStepTokPerSec : g.weightedStreamTokPerSec;
           const thinkHint = g.thinkingStepsCount > 0 ? ` (${fmtTokens(g.totalThinkingTokens)})` : '';
@@ -830,7 +1343,7 @@
         projTbody.innerHTML = '<tr><td colspan="7" class="empty-cell">当前筛选条件下暂无项目记录</td></tr>';
       } else {
         projTbody.innerHTML = projects.map((p) => {
-          const selected = state.workspace === p.workspaceName;
+          const selected = state.workspaces.includes(p.workspaceName);
           const spd = isStream ? p.weightedStreamTokPerSec : p.weightedStepTokPerSec;
           return `
             <tr class="${selected ? 'row-selected' : ''}" data-bd-project="${esc(p.workspaceName)}" title="点击筛选此项目">
@@ -1145,11 +1658,691 @@
     });
   }
 
+  function fmtSignedDeltaPct(deltaObj, { isPp = false, higherBetter = null } = {}) {
+    if (!deltaObj) return { text: '—', cls: 'is-neutral' };
+    if (deltaObj.status === 'new') {
+      return { text: '本期新增', cls: higherBetter === false ? 'is-warn' : 'is-good' };
+    }
+    if (deltaObj.status === 'gone') {
+      return { text: '对比期有/本期 0', cls: 'is-neutral' };
+    }
+    if (isPp) {
+      const pp = Number(deltaObj.diff) || 0;
+      const sign = pp > 0 ? '+' : '';
+      const cls = Math.abs(pp) < 0.05 ? 'is-neutral' : ((pp > 0) === Boolean(higherBetter) ? 'is-good' : 'is-warn');
+      return { text: `${sign}${pp.toFixed(1)} pp`, cls };
+    }
+    if (deltaObj.pct === null || deltaObj.pct === undefined || !Number.isFinite(deltaObj.pct)) {
+      if (deltaObj.diff === null || !Number.isFinite(deltaObj.diff) || Math.abs(deltaObj.diff) < 1e-6) {
+        return { text: '持平', cls: 'is-neutral' };
+      }
+      return { text: deltaObj.diff > 0 ? '新增' : '下降', cls: 'is-neutral' };
+    }
+    const pctNum = deltaObj.pct * 100;
+    if (Math.abs(pctNum) < 0.05) return { text: '0.0% 持平', cls: 'is-neutral' };
+    const sign = pctNum > 0 ? '+' : '';
+    let cls = 'is-neutral';
+    if (higherBetter === true) cls = pctNum > 0 ? 'is-good' : 'is-warn';
+    else if (higherBetter === false) cls = pctNum > 0 ? 'is-warn' : 'is-good';
+    return { text: `${sign}${pctNum.toFixed(1)}%`, cls };
+  }
+
+  function renderComparePanel() {
+    const panel = $('compare-panel');
+    if (!panel) return;
+    if (!state.compare.active) {
+      panel.classList.add('hidden');
+      return;
+    }
+    panel.classList.remove('hidden');
+
+    const fmtRangeLabel = (fromMs, toMs, fallbackText = '全部历史') => {
+      if (!Number.isFinite(fromMs) && !Number.isFinite(toMs)) return fallbackText;
+      const s = Number.isFinite(fromMs) ? fmtTime(fromMs).slice(0, 11) : '最早';
+      const e = Number.isFinite(toMs) ? fmtTime(toMs).slice(0, 11) : '此刻';
+      return `${s} ~ ${e}`;
+    };
+
+    const cmpData = state.compare.data;
+    const pAFrom = cmpData?.periodA?.fromMs ?? state.fromMs;
+    const pATo = cmpData?.periodA?.toMs ?? state.toMs;
+    const pBFrom = cmpData?.periodB?.fromMs ?? state.compare.fromMs;
+    const pBTo = cmpData?.periodB?.toMs ?? state.compare.toMs;
+
+    if ($('cmp-range-a')) $('cmp-range-a').textContent = fmtRangeLabel(pAFrom, pATo, formatPeriodALabel());
+    if ($('cmp-range-b')) $('cmp-range-b').textContent = fmtRangeLabel(pBFrom, pBTo, '未选择');
+
+    const chipsEl = $('compare-cond-chips');
+    if (chipsEl) {
+      const chips = [];
+      if (state.source !== 'all') chips.push(`<span class="cmp-cond-chip is-active">来源：${esc(state.source.toUpperCase())}</span>`);
+      if (state.scope !== 'all') chips.push(`<span class="cmp-cond-chip is-active">范围：${state.scope === 'main' ? '仅主会话' : '仅子代理'}</span>`);
+      if (state.families.length) chips.push(`<span class="cmp-cond-chip is-active">系列：${esc(state.families.join(' + '))}</span>`);
+      if (state.models.length) chips.push(`<span class="cmp-cond-chip is-active">模型：${esc(state.models.join(' / '))}</span>`);
+      if (state.thinkingLevels.length) chips.push(`<span class="cmp-cond-chip is-active">等级：${esc(state.thinkingLevels.join(' / '))}</span>`);
+      if (state.workspaces.length) chips.push(`<span class="cmp-cond-chip is-active">项目：${esc(state.workspaces.join(' / '))}</span>`);
+      if (state.conversationId) chips.push(`<span class="cmp-cond-chip is-active">会话：${esc(state.conversationId.slice(0, 8))}</span>`);
+      if (state.q) chips.push(`<span class="cmp-cond-chip is-active">搜索：${esc(state.q)}</span>`);
+      if (!chips.length) chips.push('<span class="cmp-cond-chip">同条件全量（未限特定模型/项目）</span>');
+      chipsEl.innerHTML = chips.join('');
+    }
+
+    const gridEl = $('compare-kpi-grid');
+    const cur = state.pricing?.currency === 'CNY' ? 'CNY' : 'USD';
+    const isStream = state.speedMode === 'stream';
+    if ($('cmp-th-cost')) $('cmp-th-cost').textContent = `费用 (${cur} A / B)`;
+
+    if (!cmpData || !cmpData.delta) {
+      if (gridEl) gridEl.innerHTML = '<div class="empty-cell" style="grid-column:1/-1">正在对比计算中…</div>';
+      if ($('compare-table-body')) $('compare-table-body').innerHTML = '<tr><td colspan="7" class="empty-cell">加载中…</td></tr>';
+      return;
+    }
+
+    const d = cmpData.delta;
+    const spdMetric = isStream ? d.weightedStreamTokPerSec : d.weightedStepTokPerSec;
+
+    const kpiCards = [
+      {
+        label: `参考费用 (${cur})`,
+        valA: fmtMoney(d.totalCostUsd.a),
+        valB: `B: ${fmtMoney(d.totalCostUsd.b)}`,
+        numA: d.totalCostUsd.a,
+        numB: d.totalCostUsd.b,
+        badge: fmtSignedDeltaPct(d.totalCostUsd, { higherBetter: false }),
+        foot: `缓存已省 A ${fmtMoney(d.savedCostUsd.a)} · B ${fmtMoney(d.savedCostUsd.b)}`,
+      },
+      {
+        label: '总 Token（已去重）',
+        valA: fmtTokens(d.totalTokens.a),
+        valB: `B: ${fmtTokens(d.totalTokens.b)}`,
+        numA: d.totalTokens.a,
+        numB: d.totalTokens.b,
+        badge: fmtSignedDeltaPct(d.totalTokens),
+        foot: `净输入+输出 A ${fmtTokens(d.netTokens.a)} · B ${fmtTokens(d.netTokens.b)}`,
+      },
+      {
+        label: '缓存命中率',
+        valA: `${((d.cacheHitRatio.a || 0) * 100).toFixed(1)}%`,
+        valB: `B: ${((d.cacheHitRatio.b || 0) * 100).toFixed(1)}%`,
+        numA: (d.cacheHitRatio.a || 0) * 100,
+        numB: (d.cacheHitRatio.b || 0) * 100,
+        badge: fmtSignedDeltaPct(d.cacheHitRatio, { isPp: true, higherBetter: true }),
+        foot: `读取 A ${fmtTokens(d.cacheReadTokens.a)} · B ${fmtTokens(d.cacheReadTokens.b)}`,
+      },
+      {
+        label: '有效步数 / 会话',
+        valA: `${d.stepCount.a} 步`,
+        valB: `B: ${d.stepCount.b} 步`,
+        numA: d.stepCount.a,
+        numB: d.stepCount.b,
+        badge: fmtSignedDeltaPct(d.stepCount),
+        foot: `会话 A ${d.conversationCount.a} 个 · B ${d.conversationCount.b} 个`,
+      },
+      {
+        label: '总输出 / 思考',
+        valA: fmtTokens(d.outputTokens.a),
+        valB: `B: ${fmtTokens(d.outputTokens.b)}`,
+        numA: d.outputTokens.a,
+        numB: d.outputTokens.b,
+        badge: fmtSignedDeltaPct(d.outputTokens),
+        foot: `思考 A ${fmtTokens(d.thinkingTokens.a)} · B ${fmtTokens(d.thinkingTokens.b)}`,
+      },
+      {
+        label: `${isStream ? '流式' : '步均'} tok/s`,
+        valA: fmtSpeed(spdMetric.a),
+        valB: `B: ${fmtSpeed(spdMetric.b)}`,
+        numA: spdMetric.a || 0,
+        numB: spdMetric.b || 0,
+        badge: fmtSignedDeltaPct(spdMetric, { higherBetter: true }),
+        foot: `均 TTFT A ${fmtSec(d.avgTtftMs.a)} · B ${fmtSec(d.avgTtftMs.b)}`,
+      },
+    ];
+
+    if (gridEl) {
+      gridEl.innerHTML = kpiCards.map((c) => {
+        const maxV = Math.max(c.numA || 0, c.numB || 0, 1e-6);
+        const wA = c.numA > 0 ? Math.max(4, Math.min(100, (c.numA / maxV) * 100)) : 0;
+        const wB = c.numB > 0 ? Math.max(4, Math.min(100, (c.numB / maxV) * 100)) : 0;
+        return `
+          <div class="cmp-kpi-card">
+            <div class="cmp-kpi-top">
+              <span class="cmp-kpi-label">${esc(c.label)}</span>
+              <span class="cmp-delta-badge ${esc(c.badge.cls)}">${esc(c.badge.text)}</span>
+            </div>
+            <div class="cmp-kpi-vals">
+              <span class="cmp-val-a">${esc(c.valA)}</span>
+              <span class="cmp-val-b">${esc(c.valB)}</span>
+            </div>
+            <div class="cmp-bars" aria-hidden="true">
+              <div class="cmp-bar-track"><div class="cmp-bar-fill is-a" style="width:${wA.toFixed(1)}%"></div></div>
+              <div class="cmp-bar-track"><div class="cmp-bar-fill is-b" style="width:${wB.toFixed(1)}%"></div></div>
+            </div>
+            <div class="cmp-kpi-foot">${esc(c.foot)}</div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    const tbody = $('compare-table-body');
+    if (tbody) {
+      const list = state.compare.tab === 'model'
+        ? (cmpData.tables?.byModelLevel || [])
+        : (state.compare.tab === 'project' ? (cmpData.tables?.byProject || []) : (cmpData.tables?.byFamily || []));
+      if (!list.length) {
+        tbody.innerHTML = '<tr><td colspan="7" class="empty-cell">所选两个时间范围在此条件下均无数据</td></tr>';
+      } else {
+        tbody.innerHTML = list.slice(0, 60).map((row) => {
+          const costBadge = fmtSignedDeltaPct(row.deltaCost, { higherBetter: false });
+          const tokBadge = fmtSignedDeltaPct(row.deltaTokens);
+          const subBadge = row.subLabel ? ` <span class="badge ${levelBadgeClass(row.subLabel)}">${esc(row.subLabel)}</span>` : '';
+          const hitA = row.a ? `${(row.a.cacheHitRatio * 100).toFixed(0)}%` : '—';
+          const hitB = row.b ? `${(row.b.cacheHitRatio * 100).toFixed(0)}%` : '—';
+          return `
+            <tr>
+              <td><strong>${esc(row.label)}</strong>${subBadge}</td>
+              <td class="num"><strong class="accent-cache">${row.a ? fmtMoney(row.a.totalCostUsd) : '—'}</strong><div class="cmp-sub-val">B ${row.b ? fmtMoney(row.b.totalCostUsd) : '—'}</div></td>
+              <td class="num"><span class="cmp-delta-badge ${esc(costBadge.cls)}">${esc(costBadge.text)}</span></td>
+              <td class="num"><strong>${row.a ? fmtTokens(row.a.totalTokens) : '—'}</strong><div class="cmp-sub-val">B ${row.b ? fmtTokens(row.b.totalTokens) : '—'}</div></td>
+              <td class="num"><span class="cmp-delta-badge ${esc(tokBadge.cls)}">${esc(tokBadge.text)}</span></td>
+              <td class="num">${row.a ? row.a.stepCount : 0} / <span class="muted-meta">${row.b ? row.b.stepCount : 0}</span></td>
+              <td class="num">${esc(hitA)} / <span class="muted-meta">${esc(hitB)}</span></td>
+            </tr>
+          `;
+        }).join('');
+      }
+    }
+  }
+
+  async function runCompareQuery({ force = false } = {}) {
+    if (!state.compare.active) {
+      renderComparePanel();
+      return;
+    }
+    const seq = ++compareSeq;
+    state.compare.loading = true;
+    renderComparePanel();
+    try {
+      const qs = buildCompareQueryString();
+      const url = `/api/compare?${qs}${force ? '&force=1' : ''}`;
+      const fetchFn = window.sidecar?.fetch || fetch;
+      const res = await fetchFn(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      if (seq !== compareSeq) return;
+      state.compare.data = json;
+      if (json.pricing) state.pricing = json.pricing;
+      syncControlsFromState();
+      renderComparePanel();
+    } catch (err) {
+      if (seq !== compareSeq) return;
+      showToast(`对比查询失败：${err?.message || err}`, { warn: true });
+    } finally {
+      if (seq === compareSeq) state.compare.loading = false;
+    }
+  }
+
+  let quotaSeq = 0;
+
+  function fmtQuotaResetText(resetAtMs, is5h = false) {
+    if (!Number.isFinite(resetAtMs) || resetAtMs <= 0) return '未使用 / 满额待触发';
+    const diff = resetAtMs - Date.now();
+    const dtStr = fmtTime(resetAtMs).slice(0, 11);
+    if (diff <= 0) return `${dtStr} 已重置`;
+    const totalMin = Math.floor(diff / 60_000);
+    const d = Math.floor(totalMin / 1440);
+    const h = Math.floor((totalMin % 1440) / 60);
+    const m = totalMin % 60;
+    const countdown = d > 0 ? `${d}d ${h}h 后重置` : (h > 0 ? `${h}h ${m}m 后重置` : `${m}m 后重置`);
+    return is5h ? `${fmtTime(resetAtMs).slice(6, 11)} · ${countdown}` : `${dtStr} · ${countdown}`;
+  }
+
+  function confBadgeInfo(conf) {
+    if (conf === 'high') return { text: '高置信 (≥30%)', cls: 'is-high' };
+    if (conf === 'medium') return { text: '中置信 (10~30%)', cls: 'is-medium' };
+    if (conf === 'low') return { text: '初步 (1~10%)', cls: 'is-low' };
+    return { text: '待采样', cls: 'is-none' };
+  }
+
+  function fmtSignedPctNum(val) {
+    if (!Number.isFinite(val)) return '';
+    if (Math.abs(val) < 0.05) return '较上轮持平';
+    return `较上轮 ${val > 0 ? '+' : ''}${val.toFixed(1)}%`;
+  }
+
+  function fmtCycleDuration(ms) {
+    if (!Number.isFinite(ms) || ms <= 0) return '—';
+    const totalHours = Math.round(ms / 3_600_000);
+    if (totalHours >= 24) {
+      const days = Math.floor(totalHours / 24);
+      const remHours = totalHours % 24;
+      return remHours > 0 ? `${days}天${remHours}h` : `${days}天`;
+    }
+    if (totalHours >= 1) return `${totalHours}h`;
+    const mins = Math.max(1, Math.round(ms / 60_000));
+    return `${mins}m`;
+  }
+
+  function renderQuotaEstimate() {
+    const qData = state.quota.data;
+    const planBadge = $('quota-plan-badge');
+    const ledgerBadge = $('quota-ledger-badge');
+    const banner = $('quota-status-banner');
+    const grid = $('quota-pool-grid');
+    const tbody = $('quota-cycles-tbody');
+    const cardsEl = $('quota-cycles-cards');
+    if (!grid || !tbody) return;
+
+    const winKey = state.quota.window === '5h' ? '5h' : 'weekly';
+    const curPoolKey = state.quota.poolKey === 'claude_gpt' ? 'claude_gpt' : 'gemini';
+
+    if (!qData) {
+      if (planBadge) planBadge.classList.add('hidden');
+      if (ledgerBadge) ledgerBadge.textContent = state.quota.loading ? '同步中…' : '等待同步';
+      if (state.quota.error && banner) {
+        banner.textContent = `暂未获取到官方配额：${state.quota.error}`;
+        banner.classList.remove('hidden');
+      } else if (banner) {
+        banner.classList.add('hidden');
+      }
+      grid.innerHTML = `<div class="empty-cell">${state.quota.loading ? '正在同步本机官方配额并按重置周期推算…' : '暂无配额推算数据，可点击右上角「刷新」或「+ 补录」'}</div>`;
+      const emptyMsg = state.quota.loading ? '加载中…' : '暂无周期记录';
+      tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">${emptyMsg}</td></tr>`;
+      if (cardsEl) cardsEl.innerHTML = `<div class="empty-cell">${emptyMsg}</div>`;
+      return;
+    }
+
+    if (planBadge) {
+      if (qData.planLabel) {
+        planBadge.textContent = qData.planLabel;
+        planBadge.classList.remove('hidden');
+      } else {
+        planBadge.classList.add('hidden');
+      }
+    }
+    if (ledgerBadge) {
+      const rec = qData.recordedCycleCount || 0;
+      const est = qData.estimatedCycleCount || 0;
+      ledgerBadge.textContent = `本地留档 ${rec} 周期 · 可推算 ${est} 条`;
+      ledgerBadge.title = qData.ledgerPath ? `台账文件：${qData.ledgerPath}` : '自动持久化到本地 quota-history.json';
+    }
+
+    if (banner) {
+      if (!qData.liveAvailable || qData.liveStale) {
+        const prefix = !qData.liveAvailable ? '未检测到在线 Antigravity Language Server，' : '官方 RPC 暂不可用，展示缓存与';
+        banner.textContent = `${prefix}当前展示本地留档与历史对齐周期推算（${qData.liveError || '启动或打开任意会话后刷新可自动同步实时百分比'}）`;
+        banner.classList.remove('hidden');
+      } else {
+        banner.classList.add('hidden');
+      }
+    }
+
+    const pools = Array.isArray(qData.pools) ? qData.pools : [];
+    grid.innerHTML = pools.map((p) => {
+      const winObj = p.windows?.[winKey] || {};
+      const liveB = winObj.liveBucket || null;
+      const activeC = winObj.activeCycle || null;
+      const latestEstC = winObj.latestEstimableCycle || null;
+      const displayCycle = activeC || latestEstC;
+      const estSourceCycle = (activeC && activeC.canEstimate) ? activeC : latestEstC;
+
+      const remPct = liveB ? liveB.remainingPct : (displayCycle?.remainingPct ?? null);
+      const usedPct = liveB ? liveB.usedPct : (displayCycle?.usedPct ?? null);
+      const resetAtMs = liveB?.resetAtMs ?? displayCycle?.resetAtMs ?? null;
+      const barWidth = remPct !== null ? Math.max(0, Math.min(100, remPct)) : 0;
+      const lowQuota = remPct !== null && remPct <= 20;
+
+      let confInfo = { text: '未使用 / 满额', cls: 'is-none' };
+      if (estSourceCycle?.canEstimate) {
+        confInfo = confBadgeInfo(estSourceCycle.confidence);
+      } else if (activeC && !activeC.canEstimate) {
+        confInfo = { text: '采样积累中', cls: 'is-low' };
+      } else if (p.poolKey === 'claude_gpt' && remPct === 100 && !latestEstC) {
+        confInfo = { text: '未触发计数', cls: 'is-none' };
+      }
+
+      const estUsdText = estSourceCycle?.canEstimate ? fmtMoney(estSourceCycle.estFullUsd) : '—';
+      const estTokText = estSourceCycle?.canEstimate ? fmtTokens(estSourceCycle.estFullTotalTokens) : '—';
+      const estNetText = estSourceCycle?.canEstimate ? fmtTokens(estSourceCycle.estFullNetTokens) : '—';
+
+      let usdSub = '需至少 1% 已用样本';
+      let tokSub = p.windows?.[winKey]?.referenceFullUsd ? `近 7d 5h 峰值 ${fmtMoney(p.peak5h7d?.usd || 0)}` : '暂无消耗样本';
+      let netSub = '去缓存真实处理量';
+
+      if (estSourceCycle?.canEstimate) {
+        const isCurrentCycle = activeC && estSourceCycle.cycleId === activeC.cycleId;
+        const prefixTag = isCurrentCycle ? '' : '最近可推算周期 · ';
+        usdSub = isCurrentCycle
+          ? `已烧 ${fmtMoney(estSourceCycle.burnedFullCycle.usd)} · 估余 ${fmtMoney(estSourceCycle.estRemainingUsd)}`
+          : `${prefixTag}实烧 ${fmtMoney(estSourceCycle.burnedFullCycle.usd)} (${estSourceCycle.usedPct}%)`;
+        tokSub = isCurrentCycle
+          ? `已用 ${fmtTokens(estSourceCycle.burnedFullCycle.totalTokens)} · 估余 ${fmtTokens(estSourceCycle.estRemainingTotalTokens)}`
+          : `${prefixTag}总 ${fmtTokens(estSourceCycle.burnedFullCycle.totalTokens)}`;
+        netSub = isCurrentCycle
+          ? `已用净 ${fmtTokens(estSourceCycle.burnedFullCycle.netTokens)} · 输出池 ~${fmtTokens(estSourceCycle.estFullOutputTokens)}`
+          : `净 ${fmtTokens(estSourceCycle.burnedFullCycle.netTokens)} · 输出 ~${fmtTokens(estSourceCycle.estFullOutputTokens)}`;
+      } else if (activeC && activeC.estimateReason) {
+        usdSub = activeC.estimateReason;
+      }
+
+      const deltaTxt = estSourceCycle?.canEstimate ? fmtSignedPctNum(estSourceCycle.deltaPrevFullUsdPct) : '';
+      const deltaPointTxt = estSourceCycle?.deltaEstFullUsd ? `双点增量校验 ~${fmtMoney(estSourceCycle.deltaEstFullUsd)}` : '';
+      const footLeft = p.peak5h7d?.usd > 0
+        ? `近 7 天 5h 峰值：${fmtMoney(p.peak5h7d.usd)} (${fmtTokens(p.peak5h7d.totalTokens)})`
+        : `历史累计 ${p.totalStepsInHistory || 0} 步`;
+      const footRight = [deltaTxt, deltaPointTxt].filter(Boolean).join(' · ') || (estSourceCycle ? `${estSourceCycle.snapshotCount} 个采样点` : '每 10 分钟自动留档');
+
+      return `
+        <article class="quota-pool-card is-${esc(p.tone === 'claude' ? 'claude' : 'gemini')}" data-quota-select-pool="${esc(p.poolKey)}">
+          <div class="quota-pool-top">
+            <div class="quota-pool-name-wrap">
+              <span class="quota-pool-dot" aria-hidden="true"></span>
+              <span class="quota-pool-title">${esc(p.displayName)}</span>
+            </div>
+            <div class="quota-pool-badges">
+              <span class="quota-conf-pill ${esc(confInfo.cls)}">${esc(confInfo.text)}</span>
+            </div>
+          </div>
+
+          <div class="quota-bar-block">
+            <div class="quota-bar-row">
+              <span class="quota-bar-pct">${remPct !== null ? `剩余 ${remPct.toFixed(1)}% · 已用 ${usedPct.toFixed(1)}%` : '暂无实时快照'}</span>
+              <span class="quota-reset-meta">${esc(fmtQuotaResetText(resetAtMs, winKey === '5h'))}</span>
+            </div>
+            <div class="quota-bar-track" aria-hidden="true">
+              <div class="quota-bar-fill${lowQuota ? ' is-low' : ''}" style="width:${barWidth.toFixed(1)}%"></div>
+            </div>
+          </div>
+
+          <div class="quota-metrics-grid">
+            <div class="quota-metric-box" title="按周期内实际参考 API 费用 ÷ 已用官方比例推算">
+              <span class="quota-metric-label">推算满池金额</span>
+              <span class="quota-metric-val is-money">${esc(estUsdText)}</span>
+              <span class="quota-metric-sub">${esc(usdSub)}</span>
+            </div>
+            <div class="quota-metric-box" title="按周期内总 Token（含缓存读取）÷ 已用官方比例推算">
+              <span class="quota-metric-label">推算满池总 Token</span>
+              <span class="quota-metric-val is-tok">${esc(estTokText)}</span>
+              <span class="quota-metric-sub">${esc(tokSub)}</span>
+            </div>
+            <div class="quota-metric-box" title="按周期内净 Token（新增输入 + 输出）÷ 已用官方比例推算">
+              <span class="quota-metric-label">推算满池净 Token</span>
+              <span class="quota-metric-val">${esc(estNetText)}</span>
+              <span class="quota-metric-sub">${esc(netSub)}</span>
+            </div>
+          </div>
+
+          <div class="quota-pool-foot">
+            <span>${esc(footLeft)}</span>
+            <span>${esc(footRight)}</span>
+          </div>
+        </article>
+      `;
+    }).join('');
+
+    const targetPool = pools.find((p) => p.poolKey === curPoolKey) || pools[0];
+    const cycles = targetPool?.windows?.[winKey]?.cycles || [];
+    if (!cycles.length) {
+      const hint = winKey === '5h'
+        ? '5h 周期暂无历史留档：运行期间会每 10 分钟自动采集一次实时 RPC 并写入本地台账'
+        : '该模型池在此周期模式下暂无记录，可点击右上角「+ 补录」补充历史快照';
+      tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">${esc(hint)}</td></tr>`;
+      if (cardsEl) cardsEl.innerHTML = `<div class="empty-cell">${esc(hint)}</div>`;
+      return;
+    }
+
+    const cycleViewModels = cycles.map((c) => {
+      const effectiveEndMs = c.actualEndMs || c.resetAtMs;
+      const startStr = fmtTime(c.windowStartMs).slice(0, 11);
+      const endStr = fmtTime(effectiveEndMs).slice(0, 11);
+      const durText = fmtCycleDuration(c.actualDurationMs || (effectiveEndMs - c.windowStartMs));
+
+      let tagBadge = '<span class="quota-cycle-badge is-recorded">本地留档</span>';
+      let cardTone = 'is-recorded';
+      if (c.status === 'active') {
+        tagBadge = '<span class="quota-cycle-badge is-active">本轮进行中</span>';
+        cardTone = 'is-active';
+      } else if (c.source === 'manual') {
+        tagBadge = '<span class="quota-cycle-badge is-manual">手动补录</span>';
+        cardTone = 'is-manual';
+      } else if (c.source === 'db_usage_only') {
+        tagBadge = '<span class="quota-cycle-badge is-db-only">对齐库用量</span>';
+        cardTone = 'is-db-only';
+      }
+
+      const earlyLabel = c.closedReason === 'mid_cycle_refill' ? '中途补满' : '提前重置';
+      const earlyBadge = c.earlyReset
+        ? `<span class="quota-cycle-badge is-early" title="原定重置：${esc(fmtTime(c.plannedResetAtMs).slice(0, 11))}">${earlyLabel}</span>`
+        : '';
+      if (c.earlyReset && c.status !== 'active') cardTone = 'is-early';
+
+      const burned = c.burnedFullCycle || {};
+      const applyEndMs = Math.min(Date.now(), effectiveEndMs);
+      const manualObs = c.manualSnapshotCount > 0 ? c.anchorSnapshot?.observedAtMs : null;
+      const canDeleteManual = c.source === 'manual' && Number.isFinite(manualObs);
+
+      let subCostLine = '';
+      if (c.canEstimate) {
+        if (Number.isFinite(c.deltaPrevFullUsdPct)) {
+          const sign = c.deltaPrevFullUsdPct > 0 ? '+' : '';
+          subCostLine = Math.abs(c.deltaPrevFullUsdPct) < 0.05 ? '较上轮持平' : `较上轮 ${sign}${c.deltaPrevFullUsdPct.toFixed(1)}%`;
+        } else if (c.deltaEstFullUsd) {
+          subCostLine = `双点增量 ${fmtMoney(c.deltaEstFullUsd)}`;
+        } else {
+          subCostLine = c.status === 'active' ? `估余 ${fmtMoney(c.estRemainingUsd)}` : '基期存档';
+        }
+      }
+
+      const plannedHint = c.earlyReset && Number.isFinite(c.plannedResetAtMs)
+        ? `原定 ${fmtTime(c.plannedResetAtMs).slice(0, 11)}`
+        : '';
+
+      return {
+        c,
+        effectiveEndMs,
+        startStr,
+        endStr,
+        durText,
+        tagBadge,
+        earlyBadge,
+        cardTone,
+        burned,
+        applyEndMs,
+        manualObs,
+        canDeleteManual,
+        subCostLine,
+        plannedHint,
+      };
+    });
+
+    tbody.innerHTML = cycleViewModels.map((vm) => {
+      const { c, startStr, endStr, durText, tagBadge, earlyBadge, burned, applyEndMs, manualObs, canDeleteManual, subCostLine, plannedHint } = vm;
+      const pctCell = c.hasQuotaSnapshot
+        ? `<strong>${c.remainingPct.toFixed(1)}%</strong><div class="cmp-sub-val">已用 ${c.usedPct.toFixed(1)}% · ${c.snapshotCount}点</div>`
+        : `<span class="muted-meta">—</span><div class="cmp-sub-val">${c.shareOfRefPoolPct !== null ? `约占参考池 ${c.shareOfRefPoolPct}%` : '无比例快照'}</div>`;
+
+      const burnCell = `<strong class="accent-cache">${fmtMoney(burned.usd || 0)}</strong><div class="cmp-sub-val">${fmtTokens(burned.totalTokens || 0)} · ${burned.stepCount || 0}步</div>`;
+
+      let estCostCell = '<span class="muted-meta">—</span>';
+      let estTokCell = '<span class="muted-meta">—</span>';
+      if (c.canEstimate) {
+        estCostCell = `<strong class="accent-cache">${fmtMoney(c.estFullUsd)}</strong><div class="cmp-sub-val">${esc(subCostLine)}</div>`;
+        estTokCell = `<strong>${fmtTokens(c.estFullTotalTokens)}</strong><div class="cmp-sub-val">净 ${fmtTokens(c.estFullNetTokens)} · 出 ${fmtTokens(c.estFullOutputTokens)}</div>`;
+      } else if (c.hasQuotaSnapshot) {
+        estCostCell = `<span class="muted-meta" title="${esc(c.estimateReason || '')}">样本不足</span>`;
+        estTokCell = '<span class="muted-meta">—</span>';
+      }
+
+      const metaSubParts = [];
+      if (c.anchorSnapshot) metaSubParts.push(`快照 ${fmtTime(c.anchorSnapshot.observedAtMs).slice(0, 11)}`);
+      metaSubParts.push(`命中 ${((burned.cacheHitRatio || 0) * 100).toFixed(0)}%`);
+      if (plannedHint) metaSubParts.push(plannedHint);
+
+      return `
+        <tr>
+          <td>
+            <div class="quota-range-row">${tagBadge}${earlyBadge}<span class="quota-range-text">${esc(startStr)} ~ ${esc(endStr)}</span><span class="quota-dur-pill">${esc(durText)}</span></div>
+            <div class="cmp-sub-val">${esc(metaSubParts.join(' · '))}</div>
+          </td>
+          <td class="num">${pctCell}</td>
+          <td class="num">${burnCell}</td>
+          <td class="num">${estCostCell}</td>
+          <td class="num">${estTokCell}</td>
+          <td class="num">
+            <div class="quota-row-actions">
+              <button type="button" class="btn sm" data-quota-apply-start="${c.windowStartMs}" data-quota-apply-end="${applyEndMs}" data-quota-apply-pool="${esc(c.poolKey)}" title="将主看板筛选到此实际重置周期与对应模型系列">看明细</button>
+              <button type="button" class="btn sm" data-quota-backfill-pool="${esc(c.poolKey)}" data-quota-backfill-win="${esc(c.window)}" data-quota-backfill-reset="${vm.effectiveEndMs}" title="为这个周期填入或修正当时剩余额度 %">补录</button>
+              ${canDeleteManual ? `<button type="button" class="btn sm" data-quota-del-cycle="${esc(c.cycleId)}" data-quota-del-obs="${manualObs}" title="删除此条手动补录">删</button>` : ''}
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    if (cardsEl) {
+      cardsEl.innerHTML = cycleViewModels.map((vm) => {
+        const { c, startStr, endStr, durText, tagBadge, earlyBadge, cardTone, burned, applyEndMs, manualObs, canDeleteManual, subCostLine, plannedHint } = vm;
+        const barLeft = c.hasQuotaSnapshot
+          ? `剩余 ${c.remainingPct.toFixed(1)}% · 已用 ${c.usedPct.toFixed(1)}% (${c.snapshotCount}点)`
+          : (c.shareOfRefPoolPct !== null ? `无官方% · 约占参考满池 ${c.shareOfRefPoolPct}%` : '无官方剩余%快照（仅统计本地消耗）');
+        const barPct = c.hasQuotaSnapshot
+          ? Math.max(0, Math.min(100, c.remainingPct))
+          : (c.shareOfRefPoolPct !== null ? Math.max(2, Math.min(100, c.shareOfRefPoolPct)) : 0);
+        const barFillCls = c.hasQuotaSnapshot
+          ? (c.remainingPct <= 20 ? ' is-low' : '')
+          : ' is-used-share';
+
+        const estUsdMain = c.canEstimate ? fmtMoney(c.estFullUsd) : (c.hasQuotaSnapshot ? '样本不足' : '—');
+        const estUsdSub = c.canEstimate ? subCostLine : (c.hasQuotaSnapshot ? '已用不足 1%' : (c.shareOfRefPoolPct !== null ? `占参考池 ${c.shareOfRefPoolPct}%` : '可点补录推算'));
+        const estTokMain = c.canEstimate ? fmtTokens(c.estFullTotalTokens) : '—';
+        const estTokSub = c.canEstimate ? `净 ${fmtTokens(c.estFullNetTokens)} · 出 ${fmtTokens(c.estFullOutputTokens)}` : '总 / 净满池';
+
+        const footParts = [];
+        if (c.anchorSnapshot) footParts.push(`快照 ${fmtTime(c.anchorSnapshot.observedAtMs).slice(0, 11)}`);
+        footParts.push(`缓存命中 ${((burned.cacheHitRatio || 0) * 100).toFixed(0)}%`);
+        if (burned.topModels?.length) {
+          footParts.push(`主力 ${burned.topModels[0].model}`);
+        }
+
+        return `
+          <article class="quota-cycle-card ${esc(cardTone)}">
+            <div class="qcc-top">
+              <div class="qcc-badges">${tagBadge}${earlyBadge}<span class="quota-dur-pill">${esc(durText)}</span></div>
+              <div class="qcc-actions">
+                <button type="button" class="btn xs" data-quota-apply-start="${c.windowStartMs}" data-quota-apply-end="${applyEndMs}" data-quota-apply-pool="${esc(c.poolKey)}">看明细</button>
+                <button type="button" class="btn xs" data-quota-backfill-pool="${esc(c.poolKey)}" data-quota-backfill-win="${esc(c.window)}" data-quota-backfill-reset="${vm.effectiveEndMs}">补录</button>
+                ${canDeleteManual ? `<button type="button" class="btn xs" data-quota-del-cycle="${esc(c.cycleId)}" data-quota-del-obs="${manualObs}">删</button>` : ''}
+              </div>
+            </div>
+            <div class="qcc-range">
+              <span>${esc(startStr)} → ${esc(endStr)}</span>
+              ${plannedHint ? `<span class="qcc-planned-note">${esc(plannedHint)}</span>` : ''}
+            </div>
+            <div class="qcc-bar-row">
+              <span>${esc(barLeft)}</span>
+            </div>
+            <div class="qcc-bar-track" aria-hidden="true">
+              <div class="qcc-bar-fill${barFillCls}" style="width:${barPct.toFixed(1)}%"></div>
+            </div>
+            <div class="qcc-metrics">
+              <div class="qcc-m">
+                <span class="qcc-m-label">周期实耗</span>
+                <span class="qcc-m-val is-money">${esc(fmtMoney(burned.usd || 0))}</span>
+                <span class="qcc-m-sub">${esc(fmtTokens(burned.totalTokens || 0))} · ${burned.stepCount || 0}步</span>
+              </div>
+              <div class="qcc-m">
+                <span class="qcc-m-label">推算满池金额</span>
+                <span class="qcc-m-val is-money">${esc(estUsdMain)}</span>
+                <span class="qcc-m-sub">${esc(estUsdSub)}</span>
+              </div>
+              <div class="qcc-m">
+                <span class="qcc-m-label">推算满池 Token</span>
+                <span class="qcc-m-val is-tok">${esc(estTokMain)}</span>
+                <span class="qcc-m-sub">${esc(estTokSub)}</span>
+              </div>
+            </div>
+            <div class="qcc-foot">${esc(footParts.join(' · '))}</div>
+          </article>
+        `;
+      }).join('');
+    }
+  }
+
+  async function fetchQuotaEstimate({ force = false, silent = false } = {}) {
+    const seq = ++quotaSeq;
+    state.quota.loading = true;
+    const refBtn = $('btn-quota-refresh');
+    if (refBtn && force) refBtn.disabled = true;
+    if (!state.quota.data) renderQuotaEstimate();
+    try {
+      const fetchFn = window.sidecar?.fetch || fetch;
+      const res = await fetchFn(`/api/quota-estimate${force ? '?force=1' : ''}`);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      if (seq !== quotaSeq) return json;
+      state.quota.data = json;
+      state.quota.error = '';
+      if (json.pricing) state.pricing = json.pricing;
+      renderQuotaEstimate();
+      if (!silent) showToast('已同步实时官方配额并更新推算');
+      return json;
+    } catch (err) {
+      if (seq !== quotaSeq) return null;
+      state.quota.error = err?.message || String(err);
+      renderQuotaEstimate();
+      if (!silent) showToast(`配额推算刷新失败：${state.quota.error}`, { warn: true });
+      return null;
+    } finally {
+      if (seq === quotaSeq) {
+        state.quota.loading = false;
+        if (refBtn) refBtn.disabled = false;
+      }
+    }
+  }
+
+  function toLocalDateStr(ms) {
+    const d = new Date(ms);
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  }
+  function toLocalTimeStr(ms) {
+    const d = new Date(ms);
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  }
+
+  function openQuotaManualModal(prefill = {}) {
+    const pool = prefill.poolKey === 'claude_gpt' ? 'claude_gpt' : (state.quota.poolKey || 'gemini');
+    const win = prefill.window === '5h' ? '5h' : (state.quota.window || 'weekly');
+    const defaultReset = Number.isFinite(prefill.resetAtMs) && prefill.resetAtMs > 0
+      ? prefill.resetAtMs
+      : (Date.now() + (win === '5h' ? 5 * 3_600_000 : 3 * 86_400_000));
+    const defaultObs = Number.isFinite(prefill.observedAtMs) && prefill.observedAtMs > 0
+      ? prefill.observedAtMs
+      : Math.min(Date.now(), defaultReset - 3_600_000);
+
+    if ($('qm-pool')) $('qm-pool').value = pool;
+    if ($('qm-window')) $('qm-window').value = win;
+    if ($('qm-reset-date')) $('qm-reset-date').value = toLocalDateStr(defaultReset);
+    if ($('qm-reset-time')) $('qm-reset-time').value = toLocalTimeStr(defaultReset);
+    if ($('qm-obs-date')) $('qm-obs-date').value = toLocalDateStr(defaultObs);
+    if ($('qm-obs-time')) $('qm-obs-time').value = toLocalTimeStr(defaultObs);
+    if ($('qm-rem-pct') && Number.isFinite(prefill.remainingPct)) {
+      $('qm-rem-pct').value = String(prefill.remainingPct);
+    }
+    $('quota-manual-modal')?.classList.remove('hidden');
+  }
+
+  function closeQuotaManualModal() {
+    $('quota-manual-modal')?.classList.add('hidden');
+  }
+
   async function runQuery({ force = false, resetPage = false, scrollTop = false } = {}) {
     if (resetPage) state.page = 1;
     state.sessionStepsCache.clear();
     const seq = ++querySeq;
     syncControlsFromState();
+
+    if (state.compare.active) {
+      void runCompareQuery({ force });
+    }
 
     const pill = $('index-pill');
     if (pill) {
@@ -1172,16 +2365,17 @@
       if (json.pricing) state.pricing = json.pricing;
       if (json.pagination?.page) state.page = json.pagination.page;
 
-      populateSelect($('model-select'), json.facets?.models, state.model, '全部模型');
-      populateSelect($('level-select'), json.facets?.thinkingLevels, state.thinkingLevel, '全部思考等级');
-      populateSelect($('workspace-select'), json.facets?.workspaces, state.workspace, '全部项目');
-      populateSelect($('detail-project-select'), json.facets?.workspaces, state.workspace, '全部项目');
+      populateSelect($('model-select'), json.facets?.models, state.models, '全部模型');
+      populateSelect($('level-select'), json.facets?.thinkingLevels, state.thinkingLevels, '全部思考等级');
+      populateSelect($('workspace-select'), json.facets?.workspaces, state.workspaces, '全部项目');
+      populateSelect($('detail-project-select'), json.facets?.workspaces, state.workspaces, '全部项目');
       populateSessionSelect(json.facets?.conversations);
 
       syncControlsFromState();
       renderKpis(json.summary, json.indexStats);
       renderBreakdown(json);
       renderSteps(json.rows, json.pagination, json.allMatchedCount);
+      if (state.compare.active && state.compare.data) renderComparePanel();
       if (resetPage || scrollTop) resetDetailScroll();
 
       // Re-fetch any expanded session in session mode
@@ -1235,15 +2429,179 @@
     return new Date(y, m - 1, d, hh || 0, mm || 0, isEnd ? 59 : 0, isEnd ? 999 : 0).getTime();
   }
 
+  $('time-popover')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+  });
+  $('compare-popover')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+  });
+
   // Event Listeners
   $('btn-time-trigger')?.addEventListener('click', (e) => {
     e.stopPropagation();
+    state.compare.popoverOpen = false;
     state.timePopoverOpen = !state.timePopoverOpen;
     syncControlsFromState();
   });
   $('btn-close-time')?.addEventListener('click', () => {
     state.timePopoverOpen = false;
     syncControlsFromState();
+  });
+
+  $('btn-compare-trigger')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    state.timePopoverOpen = false;
+    if (!state.compare.active && !Number.isFinite(state.compare.fromMs)) {
+      const initCmp = computeCompareRange(state.compare.preset || 'prev_period');
+      applyCompareBoundsToState(initCmp.fromMs, initCmp.toMs, state.compare.preset || 'prev_period');
+    }
+    state.compare.popoverOpen = !state.compare.popoverOpen;
+    syncControlsFromState();
+  });
+  $('btn-close-compare')?.addEventListener('click', () => {
+    state.compare.popoverOpen = false;
+    syncControlsFromState();
+  });
+  $('btn-exit-compare-pop')?.addEventListener('click', () => {
+    state.compare.active = false;
+    state.compare.popoverOpen = false;
+    renderComparePanel();
+    syncControlsFromState();
+  });
+  $('btn-close-compare-panel')?.addEventListener('click', () => {
+    state.compare.active = false;
+    state.compare.popoverOpen = false;
+    renderComparePanel();
+    syncControlsFromState();
+  });
+  $('btn-edit-compare')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    state.timePopoverOpen = false;
+    state.compare.popoverOpen = true;
+    syncControlsFromState();
+  });
+  $('btn-swap-compare')?.addEventListener('click', () => {
+    if (!state.compare.active) return;
+    const curA = getPeriodABoundsForCompare();
+    const curBFrom = state.compare.fromMs;
+    const curBTo = state.compare.toMs;
+    if (!Number.isFinite(curBFrom) && !Number.isFinite(curBTo)) return;
+    state.preset = 'custom';
+    state.fromMs = Number.isFinite(curBFrom) ? curBFrom : null;
+    state.toMs = Number.isFinite(curBTo) ? curBTo : null;
+    if (Number.isFinite(curBFrom)) {
+      const d = new Date(curBFrom);
+      state.rangeStart = toYmd(curBFrom);
+      state.startHhmm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+      state.calYear = d.getFullYear();
+      state.calMonth = d.getMonth();
+    }
+    if (Number.isFinite(curBTo)) {
+      const d = new Date(curBTo);
+      state.rangeEnd = toYmd(curBTo);
+      state.endHhmm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    }
+    applyCompareBoundsToState(curA.fromMs, curA.toMs, 'custom');
+    state.compare.active = true;
+    runQuery({ resetPage: true });
+  });
+
+  $('compare-preset-group')?.addEventListener('click', (e) => {
+    const btn = e.target?.closest?.('[data-compare-preset]');
+    if (!btn) return;
+    const preset = btn.dataset.comparePreset;
+    const r = computeCompareRange(preset);
+    if (r.fallbackNote) showToast(r.fallbackNote, { duration: 3200 });
+    applyCompareBoundsToState(r.fromMs, r.toMs, preset);
+    state.compare.active = true;
+    state.compare.popoverOpen = false;
+    syncControlsFromState();
+    void runCompareQuery();
+  });
+  $('cmp-cal-prev')?.addEventListener('click', () => {
+    state.compare.calMonth -= 1;
+    if (state.compare.calMonth < 0) {
+      state.compare.calMonth = 11;
+      state.compare.calYear -= 1;
+    }
+    renderCompareCalendarPopover();
+  });
+  $('cmp-cal-next')?.addEventListener('click', () => {
+    state.compare.calMonth += 1;
+    if (state.compare.calMonth > 11) {
+      state.compare.calMonth = 0;
+      state.compare.calYear += 1;
+    }
+    renderCompareCalendarPopover();
+  });
+  $('cmp-cal-grid')?.addEventListener('click', (e) => {
+    const btn = e.target?.closest?.('[data-cal-day]');
+    if (!btn) return;
+    const iso = btn.dataset.calDay;
+    if (!state.compare.pickingSecond) {
+      state.compare.rangeStart = iso;
+      state.compare.rangeEnd = '';
+      state.compare.pickingSecond = true;
+    } else {
+      if (iso < state.compare.rangeStart) {
+        state.compare.rangeEnd = state.compare.rangeStart;
+        state.compare.rangeStart = iso;
+      } else {
+        state.compare.rangeEnd = iso;
+      }
+      state.compare.pickingSecond = false;
+    }
+    renderCompareCalendarPopover();
+  });
+  $('cmp-time-start-hhmm')?.addEventListener('change', (e) => {
+    state.compare.startHhmm = e.target.value || '00:00';
+  });
+  $('cmp-time-end-hhmm')?.addEventListener('change', (e) => {
+    state.compare.endHhmm = e.target.value || '23:59';
+  });
+  $('btn-cmp-fullday')?.addEventListener('click', () => {
+    state.compare.startHhmm = '00:00';
+    state.compare.endHhmm = '23:59';
+    populateTimeSelects();
+  });
+  $('btn-apply-compare')?.addEventListener('click', () => {
+    const sDate = state.compare.rangeStart || toYmd(Date.now() - 86_400_000);
+    const eDate = state.compare.rangeEnd || sDate;
+    const fMs = parseLocalDateTimeMs(sDate, state.compare.startHhmm, false);
+    const tMs = parseLocalDateTimeMs(eDate, state.compare.endHhmm, true);
+    if (Number.isFinite(fMs) && Number.isFinite(tMs) && fMs > tMs) {
+      showToast('对比开始时间不能晚于结束时间', { warn: true });
+      return;
+    }
+    state.compare.preset = 'custom';
+    state.compare.rangeStart = sDate;
+    state.compare.rangeEnd = eDate;
+    state.compare.fromMs = fMs;
+    state.compare.toMs = tMs;
+    state.compare.active = true;
+    state.compare.popoverOpen = false;
+    syncControlsFromState();
+    void runCompareQuery();
+  });
+  $('compare-tab-seg')?.addEventListener('click', (e) => {
+    const btn = e.target?.closest?.('[data-compare-tab]');
+    if (!btn) return;
+    const next = btn.dataset.compareTab;
+    if (!next || next === state.compare.tab) return;
+    state.compare.tab = next;
+    syncControlsFromState();
+    renderComparePanel();
+  });
+
+  $('family-filter-group')?.addEventListener('click', (e) => {
+    const btn = e.target?.closest?.('[data-family]');
+    if (!btn) return;
+    const fam = btn.dataset.family;
+    if (!fam) return;
+    const idx = state.families.indexOf(fam);
+    if (idx >= 0) state.families.splice(idx, 1);
+    else state.families.push(fam);
+    runQuery({ resetPage: true });
   });
 
   $('quick-preset-group')?.addEventListener('click', (e) => {
@@ -1375,6 +2733,7 @@
       renderKpis(state.data.summary, state.data.indexStats);
       renderBreakdown(state.data);
       renderSteps(state.data.rows, state.data.pagination, state.data.allMatchedCount);
+      if (state.compare.active && state.compare.data) renderComparePanel();
     }
   });
 
@@ -1416,24 +2775,6 @@
     if (state.data) renderSteps(state.data.rows, state.data.pagination, state.data.allMatchedCount);
   });
 
-  $('model-select')?.addEventListener('change', (e) => {
-    state.model = e.target.value;
-    runQuery({ resetPage: true });
-  });
-  $('level-select')?.addEventListener('change', (e) => {
-    state.thinkingLevel = e.target.value;
-    runQuery({ resetPage: true });
-  });
-  $('workspace-select')?.addEventListener('change', (e) => {
-    state.workspace = e.target.value;
-    state.conversationId = '';
-    runQuery({ resetPage: true });
-  });
-  $('detail-project-select')?.addEventListener('change', (e) => {
-    state.workspace = e.target.value;
-    state.conversationId = '';
-    runQuery({ resetPage: true });
-  });
   $('detail-session-select')?.addEventListener('change', (e) => {
     state.conversationId = e.target.value;
     if (state.conversationId && state.detailMode === 'session') {
@@ -1469,15 +2810,20 @@
     state.exactEndNowMs = null;
     state.scope = 'all';
     state.source = 'all';
-    state.model = '';
-    state.thinkingLevel = '';
-    state.workspace = '';
+    state.families = [];
+    state.models = [];
+    state.thinkingLevels = [];
+    state.workspaces = [];
     state.conversationId = '';
     state.q = '';
     state.sortBy = 'time';
     state.sortDir = 'desc';
+    state.compare.active = false;
+    state.compare.popoverOpen = false;
+    state.compare.data = null;
     savePref(SCOPE_PREF_KEY, 'all');
     savePref(SOURCE_PREF_KEY, 'all');
+    renderComparePanel();
     runQuery({ resetPage: true });
   });
 
@@ -1486,7 +2832,186 @@
     runQuery({ resetPage: true });
   });
 
-  $('btn-refresh')?.addEventListener('click', () => runQuery({ force: true }));
+  $('btn-refresh')?.addEventListener('click', () => {
+    runQuery({ force: true });
+    void fetchQuotaEstimate({ force: true, silent: true });
+  });
+
+  $('btn-toggle-quota-est')?.addEventListener('click', () => {
+    state.quota.open = !state.quota.open;
+    savePref(QUOTA_OPEN_KEY, state.quota.open ? 'true' : 'false');
+    syncControlsFromState();
+  });
+
+  $('quota-window-seg')?.addEventListener('click', (e) => {
+    const btn = e.target?.closest?.('[data-quota-win]');
+    if (!btn) return;
+    const next = btn.dataset.quotaWin === '5h' ? '5h' : 'weekly';
+    if (next === state.quota.window) return;
+    state.quota.window = next;
+    savePref(QUOTA_WIN_KEY, next);
+    syncControlsFromState();
+    renderQuotaEstimate();
+  });
+
+  $('quota-pool-seg')?.addEventListener('click', (e) => {
+    const btn = e.target?.closest?.('[data-quota-pool]');
+    if (!btn) return;
+    const next = btn.dataset.quotaPool === 'claude_gpt' ? 'claude_gpt' : 'gemini';
+    if (next === state.quota.poolKey) return;
+    state.quota.poolKey = next;
+    savePref(QUOTA_POOL_KEY, next);
+    syncControlsFromState();
+    renderQuotaEstimate();
+  });
+
+  $('quota-pool-grid')?.addEventListener('click', (e) => {
+    const card = e.target?.closest?.('[data-quota-select-pool]');
+    if (!card) return;
+    const next = card.dataset.quotaSelectPool === 'claude_gpt' ? 'claude_gpt' : 'gemini';
+    if (next !== state.quota.poolKey) {
+      state.quota.poolKey = next;
+      savePref(QUOTA_POOL_KEY, next);
+      syncControlsFromState();
+      renderQuotaEstimate();
+    }
+  });
+
+  $('btn-quota-refresh')?.addEventListener('click', () => {
+    void fetchQuotaEstimate({ force: true, silent: false });
+  });
+
+  $('btn-quota-manual')?.addEventListener('click', () => {
+    openQuotaManualModal({ poolKey: state.quota.poolKey, window: state.quota.window });
+  });
+
+  $('btn-qm-close')?.addEventListener('click', closeQuotaManualModal);
+  $('btn-qm-cancel')?.addEventListener('click', closeQuotaManualModal);
+
+  $('btn-qm-save')?.addEventListener('click', async () => {
+    if (state.quota.savingManual) return;
+    const poolKey = $('qm-pool')?.value || 'gemini';
+    const windowKey = $('qm-window')?.value || 'weekly';
+    const rDate = $('qm-reset-date')?.value || '';
+    const rTime = $('qm-reset-time')?.value || '22:19';
+    const oDate = $('qm-obs-date')?.value || '';
+    const oTime = $('qm-obs-time')?.value || '10:16';
+    const remPct = Number($('qm-rem-pct')?.value);
+    const resetAtMs = parseLocalDateTimeMs(rDate, rTime, false);
+    const observedAtMs = parseLocalDateTimeMs(oDate, oTime, false);
+
+    if (!Number.isFinite(resetAtMs) || !Number.isFinite(observedAtMs)) {
+      showToast('请填写完整的重置时间与观测时间', { warn: true });
+      return;
+    }
+    if (!Number.isFinite(remPct) || remPct < 0 || remPct > 100) {
+      showToast('剩余额度百分比需在 0 ~ 100 之间', { warn: true });
+      return;
+    }
+
+    state.quota.savingManual = true;
+    const saveBtn = $('btn-qm-save');
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = '推算中…';
+    }
+    try {
+      const fetchFn = window.sidecar?.fetch || fetch;
+      const res = await fetchFn('/api/quota-estimate/snapshot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          poolKey,
+          window: windowKey,
+          resetAtMs,
+          observedAtMs,
+          remainingPct: remPct,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      state.quota.data = json;
+      state.quota.poolKey = poolKey === 'claude_gpt' ? 'claude_gpt' : 'gemini';
+      state.quota.window = windowKey === '5h' ? '5h' : 'weekly';
+      savePref(QUOTA_POOL_KEY, state.quota.poolKey);
+      savePref(QUOTA_WIN_KEY, state.quota.window);
+      closeQuotaManualModal();
+      syncControlsFromState();
+      renderQuotaEstimate();
+      showToast('已保存快照并完成该重置周期推算');
+    } catch (err) {
+      showToast(`补录失败：${err?.message || err}`, { warn: true, duration: 3600 });
+    } finally {
+      state.quota.savingManual = false;
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = '保存并推算';
+      }
+    }
+  });
+
+  async function handleQuotaCycleActionClick(e) {
+    const applyBtn = e.target?.closest?.('[data-quota-apply-start]');
+    if (applyBtn) {
+      const sMs = Number(applyBtn.dataset.quotaApplyStart);
+      const eMs = Number(applyBtn.dataset.quotaApplyEnd);
+      const pk = applyBtn.dataset.quotaApplyPool;
+      if (Number.isFinite(sMs) && Number.isFinite(eMs)) {
+        state.preset = 'custom';
+        state.fromMs = sMs;
+        state.toMs = eMs;
+        state.rangeStart = toYmd(sMs);
+        state.rangeEnd = toYmd(eMs);
+        const sd = new Date(sMs);
+        const ed = new Date(eMs);
+        state.startHhmm = `${pad2(sd.getHours())}:${pad2(sd.getMinutes())}`;
+        state.endHhmm = `${pad2(ed.getHours())}:${pad2(ed.getMinutes())}`;
+        state.exactEndNowMs = eMs;
+        state.families = pk === 'claude_gpt' ? ['Claude', 'GPT'] : ['Gemini'];
+        state.models = [];
+        state.thinkingLevels = [];
+        state.workspaces = [];
+        state.conversationId = '';
+        runQuery({ resetPage: true });
+        showToast('已将该重置周期及对应模型系列同步到上方总览与明细');
+      }
+      return;
+    }
+
+    const bfBtn = e.target?.closest?.('[data-quota-backfill-reset]');
+    if (bfBtn) {
+      openQuotaManualModal({
+        poolKey: bfBtn.dataset.quotaBackfillPool,
+        window: bfBtn.dataset.quotaBackfillWin,
+        resetAtMs: Number(bfBtn.dataset.quotaBackfillReset),
+      });
+      return;
+    }
+
+    const delBtn = e.target?.closest?.('[data-quota-del-cycle]');
+    if (delBtn) {
+      const cycleId = delBtn.dataset.quotaDelCycle;
+      const observedAtMs = Number(delBtn.dataset.quotaDelObs);
+      try {
+        const fetchFn = window.sidecar?.fetch || fetch;
+        const res = await fetchFn('/api/quota-estimate/snapshot/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cycleId, observedAtMs }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json.ok) throw new Error(json.error || `HTTP ${res.status}`);
+        state.quota.data = json;
+        renderQuotaEstimate();
+        showToast('已删除该条手动补录快照');
+      } catch (err) {
+        showToast(`删除失败：${err?.message || err}`, { warn: true });
+      }
+    }
+  }
+
+  $('quota-cycles-tbody')?.addEventListener('click', handleQuotaCycleActionClick);
+  $('quota-cycles-cards')?.addEventListener('click', handleQuotaCycleActionClick);
 
   $('btn-toggle-breakdown')?.addEventListener('click', () => {
     state.breakdownOpen = !state.breakdownOpen;
@@ -1505,12 +3030,17 @@
     if (!tr) return;
     const m = tr.dataset.bdModel || '';
     const lvl = tr.dataset.bdLevel || '';
-    if (state.model === m && state.thinkingLevel === lvl) {
-      state.model = '';
-      state.thinkingLevel = '';
+    const sameExact =
+      state.models.length === 1 &&
+      state.models[0] === m &&
+      state.thinkingLevels.length === 1 &&
+      state.thinkingLevels[0] === lvl;
+    if (sameExact) {
+      state.models = [];
+      state.thinkingLevels = [];
     } else {
-      state.model = m;
-      state.thinkingLevel = lvl;
+      state.models = m ? [m] : [];
+      state.thinkingLevels = lvl ? [lvl] : [];
     }
     runQuery({ resetPage: true });
   });
@@ -1519,7 +3049,10 @@
     const tr = e.target?.closest?.('tr[data-bd-project]');
     if (!tr) return;
     const p = tr.dataset.bdProject || '';
-    state.workspace = state.workspace === p ? '' : p;
+    if (!p) return;
+    const idx = state.workspaces.indexOf(p);
+    if (idx >= 0) state.workspaces.splice(idx, 1);
+    else state.workspaces.push(p);
     state.conversationId = '';
     runQuery({ resetPage: true });
   });
@@ -1730,6 +3263,7 @@
       renderPricingModal();
       showToast('已恢复默认参考费率');
       runQuery();
+      void fetchQuotaEstimate({ force: false, silent: true });
     } catch (err) {
       showToast(`重置失败：${err?.message || err}`, { warn: true });
     }
@@ -1760,6 +3294,7 @@
       const catLen = json.catalogCount || 0;
       showToast(`已从 ${json.sourceLabel || 'LiteLLM'} 同步 ${count} 组模型 + ${catLen} 条公开价目`);
       runQuery();
+      void fetchQuotaEstimate({ force: false, silent: true });
     } catch (err) {
       showToast(`联网同步失败（保留本地费率）：${err?.message || err}`, { warn: true, duration: 3600 });
     } finally {
@@ -1787,6 +3322,7 @@
       closePricingModal();
       showToast('已保存费率并重新计算');
       runQuery();
+      void fetchQuotaEstimate({ force: false, silent: true });
     } catch (err) {
       showToast(`保存失败：${err?.message || err}`, { warn: true });
     }
@@ -2134,14 +3670,31 @@
   });
 
   document.addEventListener('click', (e) => {
-    if (openDdRec && !openDdRec.wrapper.contains(e.target) && !openDdRec.menu.contains(e.target)) {
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+    const targetDisconnected = Boolean(e.target && e.target.isConnected === false && path.length === 0);
+
+    if (openDdRec && !openDdRec.wrapper.contains(e.target) && !openDdRec.menu.contains(e.target) && !path.includes(openDdRec.menu)) {
       closeActiveDropdown();
     }
-    if (state.timePopoverOpen) {
+    if (state.timePopoverOpen && !targetDisconnected) {
       const pop = $('time-popover');
       const trig = $('btn-time-trigger');
-      if (pop && !pop.contains(e.target) && trig && !trig.contains(e.target)) {
+      const insidePop = pop && (path.includes(pop) || pop.contains(e.target));
+      const insideTrig = trig && (path.includes(trig) || trig.contains(e.target));
+      if (pop && !insidePop && !insideTrig) {
         state.timePopoverOpen = false;
+        syncControlsFromState();
+      }
+    }
+    if (state.compare.popoverOpen && !targetDisconnected) {
+      const cmpPop = $('compare-popover');
+      const cmpTrig = $('btn-compare-trigger');
+      const editBtn = $('btn-edit-compare');
+      const insidePop = cmpPop && (path.includes(cmpPop) || cmpPop.contains(e.target));
+      const insideTrig = cmpTrig && (path.includes(cmpTrig) || cmpTrig.contains(e.target));
+      const insideEdit = editBtn && (path.includes(editBtn) || editBtn.contains(e.target));
+      if (cmpPop && !insidePop && !insideTrig && !insideEdit) {
+        state.compare.popoverOpen = false;
         syncControlsFromState();
       }
     }
@@ -2153,6 +3706,10 @@
     if (updateModal && !updateModal.classList.contains('hidden') && e.target === updateModal) {
       closeUpdateModal();
     }
+    const qmModal = $('quota-manual-modal');
+    if (qmModal && !qmModal.classList.contains('hidden') && e.target === qmModal) {
+      closeQuotaManualModal();
+    }
   });
 
   document.addEventListener('keydown', (e) => {
@@ -2162,17 +3719,24 @@
         state.timePopoverOpen = false;
         syncControlsFromState();
       }
+      if (state.compare.popoverOpen) {
+        state.compare.popoverOpen = false;
+        syncControlsFromState();
+      }
       if (!$('pricing-modal')?.classList.contains('hidden')) {
         closePricingModal();
       }
       if (!$('update-modal')?.classList.contains('hidden')) {
         closeUpdateModal();
       }
+      if (!$('quota-manual-modal')?.classList.contains('hidden')) {
+        closeQuotaManualModal();
+      }
     }
   });
 
   document.addEventListener('pointermove', (e) => {
-    if (!openDdRec) return;
+    if (!openDdRec || openDdRec.isMulti) return;
     const tRect = openDdRec.trigger.getBoundingClientRect();
     const mRect = openDdRec.menu.getBoundingClientRect();
     const pad = 16;
@@ -2192,20 +3756,77 @@
 
   window.addEventListener('resize', () => {
     if (openDdRec) closeActiveDropdown();
+    if (state.timePopoverOpen) positionPopover($('time-popover'));
+    if (state.compare.popoverOpen) positionPopover($('compare-popover'));
   });
   window.addEventListener('scroll', () => {
     if (openDdRec) closeActiveDropdown();
+    if (state.timePopoverOpen) positionPopover($('time-popover'));
+    if (state.compare.popoverOpen) positionPopover($('compare-popover'));
   }, { passive: true });
 
-  enhanceCustomSelect($('model-select'), '');
-  enhanceCustomSelect($('level-select'), '');
-  enhanceCustomSelect($('workspace-select'), '');
-  enhanceCustomSelect($('detail-project-select'), '');
+  enhanceMultiSelect($('model-select'), {
+    getSelected: () => state.models,
+    setSelected: (next) => { state.models = next; },
+    defaultLabel: '全部模型',
+    shortName: '模型',
+    onChange: () => runQuery({ resetPage: true }),
+  });
+  enhanceMultiSelect($('level-select'), {
+    getSelected: () => state.thinkingLevels,
+    setSelected: (next) => { state.thinkingLevels = next; },
+    defaultLabel: '全部思考等级',
+    shortName: '等级',
+    onChange: () => runQuery({ resetPage: true }),
+  });
+  enhanceMultiSelect($('workspace-select'), {
+    getSelected: () => state.workspaces,
+    setSelected: (next) => { state.workspaces = next; },
+    defaultLabel: '全部项目',
+    shortName: '项目',
+    onChange: () => {
+      state.conversationId = '';
+      runQuery({ resetPage: true });
+    },
+  });
+  enhanceMultiSelect($('detail-project-select'), {
+    getSelected: () => state.workspaces,
+    setSelected: (next) => { state.workspaces = next; },
+    defaultLabel: '全部项目',
+    shortName: '项目',
+    onChange: () => {
+      state.conversationId = '';
+      runQuery({ resetPage: true });
+    },
+  });
   enhanceCustomSelect($('detail-session-select'), '');
   enhanceCustomSelect($('narrow-sort-select'), 'time:desc');
   enhanceCustomSelect($('pagesize-select'), '20');
+  trapScrollBoundary($('time-popover-body'));
+  trapScrollBoundary($('compare-popover-body'));
+  trapScrollBoundary($('quota-cycles-scroll'));
+  trapScrollBoundary($('quota-cycles-cards'));
+  for (const popEl of [$('time-popover'), $('compare-popover')]) {
+    popEl?.addEventListener('wheel', (e) => {
+      if (!e.target?.closest?.('.popover-body')) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, { passive: false });
+  }
+
+  if (state.compare.active && !Number.isFinite(state.compare.fromMs)) {
+    const r = computeCompareRange(state.compare.preset || 'prev_period');
+    applyCompareBoundsToState(r.fromMs, r.toMs, state.compare.preset || 'prev_period');
+  }
 
   runQuery();
+  void fetchQuotaEstimate({ force: false, silent: true });
+  setInterval(() => {
+    if (document.visibilityState === 'visible' && !state.quota.loading) {
+      void fetchQuotaEstimate({ force: false, silent: true });
+    }
+  }, 5 * 60 * 1000);
   setTimeout(() => {
     fetchUpdateStatus({ force: false, silent: true });
   }, 1200);

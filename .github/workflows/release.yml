@@ -24,15 +24,17 @@ jobs:
           node --check plugin/sidecars/analytics_pane/analytics-core.mjs
           node --check plugin/sidecars/analytics_pane/pricing.mjs
           node --check plugin/sidecars/analytics_pane/updater.mjs
+          node --check plugin/sidecars/analytics_pane/quota-ledger.mjs
           node --check plugin/sidecars/analytics_pane/main.mjs
           node --check plugin/sidecars/analytics_pane/app.js
           node --check plugin/sidecars/analytics_pane/analytics-core.test.mjs
+          node --check plugin/sidecars/analytics_pane/quota-ledger.test.mjs
           node --check ide-extension/extension.js
           node --check ide-extension/sidecar-sdk-shim.mjs
           node --check ide-extension/build-vsix.mjs
 
       - name: Run unit tests
-        run: node --test plugin/sidecars/analytics_pane/analytics-core.test.mjs
+        run: node --test plugin/sidecars/analytics_pane/analytics-core.test.mjs plugin/sidecars/analytics_pane/quota-ledger.test.mjs
 
       - name: Build IDE VSIX package
         run: node ide-extension/build-vsix.mjs

@@ -2,6 +2,20 @@
 
 All notable changes to **Token Analytics** are documented in this file.
 
+## v0.3.3 (2026-12-10)
+
+- **Model Family Pills & Multi-Select Filters**:
+  - Added quick multi-select `Gemini` / `Claude` / `GPT` family pills with live step counts, and upgraded `Model`, `Thinking Level`, and `Workspace` dropdowns to multi-select neon popovers with select-all/clear controls.
+- **Side-by-Side Period A vs Period B Comparison (`GET /api/compare`)**:
+  - Added a prominent `⇄ 对比` trigger opening a viewport-fixed dual-calendar comparison popover (`上一周期` / `上周同期` / `昨天` / `近 7 天` / `近 30 天` / custom timestamps) with scroll-boundary trapping.
+  - Displays 6 bidirectional KPI delta cards plus aligned breakdown tables (`按系列` / `按模型` / `按项目`) and one-click `⇄ 互换 A/B`.
+- **Account-Wide Quota Pool Estimator & Per-Reset-Cycle Local Ledger (`quota-ledger.mjs`)**:
+  - Fetches live read-only official quota buckets (`Gemini Models`, `Claude and GPT models`, `5h` & `weekly`) over `127.0.0.1` loopback RPC and automatically records snapshots every 10 minutes into a unified local ledger (`sidecar_data/token-analytics/analytics_pane/data/quota-history.json`).
+  - Cross-calculates full-pool equivalent USD/CNY budgets, total tokens, and net tokens per actual reset cycle, automatically truncating prior cycles when early resets or mid-cycle refills occur with zero cross-cycle overlap.
+  - Supports manual historical snapshot backfill/deletion (`POST /api/quota-estimate/snapshot`), one-click cycle drill-down into the main dashboard, wide tables, and zero-horizontal-scroll vertical cards in narrow sidebars.
+- **Desktop & IDE Storage Unification and Installer Hardening**:
+  - Unified fallback data directories in `main.mjs` and `ide-extension/sidecar-sdk-shim.mjs` to `.../analytics_pane/data` and improved Windows `install.ps1` file-lock resilience.
+
 ## v0.3.2 (2026-12-09)
 
 - **Antigravity IDE / VS Code Sidebar Extension (`.vsix`)**:

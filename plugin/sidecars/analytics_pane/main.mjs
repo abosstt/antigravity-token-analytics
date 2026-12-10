@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { SidecarApp, Response } from 'sidecar_sdk';
 import {
   buildStepsCsv,
+  compareAnalytics,
   deduplicateSteps,
   extractConversationFromDb,
   queryAnalytics,
@@ -18,6 +19,16 @@ import {
   normalizePricingConfig,
   syncPricingFromLitellm,
 } from './pricing.mjs';
+import {
+  addManualQuotaSnapshot,
+  computeQuotaLedgerReport,
+  deleteManualQuotaSnapshot,
+  fetchLiveQuotaSnapshot,
+  loadQuotaLedger,
+  peekCachedLiveQuotaSnapshot,
+  saveQuotaLedger,
+  upsertQuotaLedger,
+} from './quota-ledger.mjs';
 import {
   applyUpdate,
   checkForUpdates,
@@ -44,6 +55,7 @@ const OPEN_BROWSER_ALLOWED_KEYS = new Set([
   'toMs',
   'scope',
   'source',
+  'family',
   'model',
   'thinkingLevel',
   'workspace',
@@ -56,6 +68,12 @@ const OPEN_BROWSER_ALLOWED_KEYS = new Set([
   'summaryTab',
   'detailMode',
   'currency',
+  'compareActive',
+  'comparePreset',
+  'compareFromMs',
+  'compareToMs',
+  'compareTab',
+  'quotaWindow',
 ]);
 
 function safeReaddir(dir) {
@@ -88,11 +106,33 @@ function getDataDir() {
   const execDataDir = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
   return execDataDir
     ? execDataDir
-    : join(homedir(), '.gemini', 'antigravity', 'sidecar_data', 'token-analytics', 'analytics_pane');
+    : join(homedir(), '.gemini', 'antigravity', 'sidecar_data', 'token-analytics', 'analytics_pane', 'data');
 }
 
 function getPricingFilePath() {
   return join(getDataDir(), 'pricing.json');
+}
+
+function getQuotaLedgerPath() {
+  return join(getDataDir(), 'quota-history.json');
+}
+
+async function syncQuotaLedger({ force = false } = {}) {
+  const appDataDirs = findAppDataSources().map((s) => s.dir);
+  const live = await fetchLiveQuotaSnapshot(appDataDirs, { force });
+  const ledgerPath = getQuotaLedgerPath();
+  let ledger = loadQuotaLedger(ledgerPath);
+  if (live.available) {
+    const upserted = upsertQuotaLedger(ledger, live);
+    if (upserted.changed) {
+      try {
+        ledger = saveQuotaLedger(ledgerPath, upserted.ledger);
+      } catch {
+        ledger = upserted.ledger;
+      }
+    }
+  }
+  return { ledger, live, ledgerPath };
 }
 
 function getCurrentPluginVersion() {
@@ -632,6 +672,100 @@ app.api('/api/query', (data) => {
   };
 }, 'GET');
 
+app.api('/api/compare', (data) => {
+  const force = data?.force === '1' || data?.force === 'true';
+  const { steps, indexStats: stats } = loadAllIndexedSteps({ force });
+  const pricing = loadPricingConfig();
+  const comparison = compareAnalytics(steps, data || {}, pricing);
+  return {
+    ok: true,
+    indexStats: stats,
+    pricing,
+    ...comparison,
+  };
+}, 'GET');
+
+app.api('/api/quota-estimate', async (data) => {
+  const force = data?.force === '1' || data?.force === 'true';
+  const { steps } = loadAllIndexedSteps({ force });
+  const pricing = loadPricingConfig();
+  const { ledger, live, ledgerPath } = await syncQuotaLedger({ force });
+  return {
+    ok: true,
+    pricing,
+    ...computeQuotaLedgerReport({
+      ledger,
+      liveSnapshot: live,
+      steps,
+      pricingConfig: pricing,
+      nowMs: Date.now(),
+      ledgerPath,
+    }),
+  };
+}, 'GET');
+
+app.api('/api/quota-estimate/snapshot', (data) => {
+  try {
+    const body = parseBody(data);
+    const ledgerPath = getQuotaLedgerPath();
+    const cur = loadQuotaLedger(ledgerPath);
+    const updated = addManualQuotaSnapshot(cur, body || {});
+    const saved = saveQuotaLedger(ledgerPath, updated);
+    const { steps } = loadAllIndexedSteps({ force: false });
+    const pricing = loadPricingConfig();
+    const live = peekCachedLiveQuotaSnapshot();
+    return {
+      ok: true,
+      pricing,
+      ...computeQuotaLedgerReport({
+        ledger: saved,
+        liveSnapshot: live,
+        steps,
+        pricingConfig: pricing,
+        nowMs: Date.now(),
+        ledgerPath,
+      }),
+    };
+  } catch (err) {
+    const msg = String(err?.message || '补录额度快照失败').trim();
+    return new Response(JSON.stringify({ ok: false, error: msg }), {
+      status: 400,
+      contentType: 'application/json',
+    });
+  }
+}, 'POST');
+
+app.api('/api/quota-estimate/snapshot/delete', (data) => {
+  try {
+    const body = parseBody(data);
+    const ledgerPath = getQuotaLedgerPath();
+    const cur = loadQuotaLedger(ledgerPath);
+    const updated = deleteManualQuotaSnapshot(cur, body || {});
+    const saved = saveQuotaLedger(ledgerPath, updated);
+    const { steps } = loadAllIndexedSteps({ force: false });
+    const pricing = loadPricingConfig();
+    const live = peekCachedLiveQuotaSnapshot();
+    return {
+      ok: true,
+      pricing,
+      ...computeQuotaLedgerReport({
+        ledger: saved,
+        liveSnapshot: live,
+        steps,
+        pricingConfig: pricing,
+        nowMs: Date.now(),
+        ledgerPath,
+      }),
+    };
+  } catch (err) {
+    const msg = String(err?.message || '删除补录快照失败').trim();
+    return new Response(JSON.stringify({ ok: false, error: msg }), {
+      status: 400,
+      contentType: 'application/json',
+    });
+  }
+}, 'POST');
+
 app.api('/api/export.csv', (data) => {
   const force = data?.force === '1' || data?.force === 'true';
   const { steps } = loadAllIndexedSteps({ force });
@@ -702,5 +836,14 @@ app.api('/api/open-browser', async (data) => {
 setTimeout(() => {
   try { loadAllIndexedSteps(); } catch {}
 }, 50);
+
+setTimeout(() => {
+  syncQuotaLedger({ force: false }).catch(() => {});
+}, 1500);
+
+const quotaRecorderTimer = setInterval(() => {
+  syncQuotaLedger({ force: false }).catch(() => {});
+}, 10 * 60 * 1000);
+quotaRecorderTimer.unref?.();
 
 app.run();

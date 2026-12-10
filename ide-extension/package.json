@@ -2,7 +2,7 @@
   "name": "antigravity-token-analytics-ide",
   "displayName": "Antigravity Token Analytics",
   "description": "Token usage, USD/CNY cost estimates, cache savings, TTFT and tok/s analytics sidebar for Antigravity IDE / VS Code.",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "publisher": "abosstt",
   "license": "MIT",
   "repository": {
